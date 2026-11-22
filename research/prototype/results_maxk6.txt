@@ -1,0 +1,73 @@
+primitives: 25
+real structural types: 32
+capability keys: 292 (5 words)
+dominance reduction: 25 -> 18 primitives (dropped 7)
+precomputed candidate subsets per size k (reduced): k=1:18 k=2:153 k=3:816 k=4:3060 k=5:8568 k=6:18564
+precomputed candidate subsets per size k (full)   : k=1:25 k=2:300 k=3:2300 k=4:12650 k=5:53130 k=6:177100
+full-set levels: k: candidates words min-union-cost
+  k=1:       25 candidates,      1 words, min union cost 1
+  k=2:      300 candidates,      5 words, min union cost 2
+  k=3:     2300 candidates,     36 words, min union cost 3
+  k=4:    12650 candidates,    198 words, min union cost 5
+  k=5:    53130 candidates,    831 words, min union cost 7
+  k=6:   177100 candidates,   2768 words, min union cost 9
+diagnostic: targets not coverable by the reduced primitive set: 0
+
+=== corpus ===
+samples                 : 20032 (real 32, synthetic 20000)
+samples needing padding : 0
+samples not coverable   : 0
+no cover within max_k    : 0
+precision: no cover      : 0
+precision: verified      : 200 samples, prune mismatch 0, brute mismatch 0 (both must be 0)
+distinct target masks    : 18223
+
+--- real structural types ---
+compared                  : 32
+repo-greedy histogram     : 0 32 0 0 0 0 0 0
+bit-greedy  histogram     : 0 32 0 0 0 0 0 0
+exact      histogram     : 0 32 0 0 0 0 0 0
+precision  histogram     : 0 32 0 0 0 0 0 0
+repo-greedy total / mean  : 32 / 1.000
+bit-greedy  total / mean  : 32 / 1.000
+exact      total / mean  : 32 / 1.000
+exact-full total / mean : 32 / 1.000
+precision  total / mean  : 32 / 1.000
+repo-greedy above optimum : 0 (0.00%)
+bit-greedy  above optimum : 0 (0.00%)
+optimum above repo-greedy  : 0
+mean over-coverage        : repo 5.88, exact 5.72, exact-full 5.72, precision 5.72 capabilities
+full-set min count above reduced-set min count: 0 (must be 0)
+precision vs min-count    : 0 differ, 0 use more primitives, 0 fewer
+precision over-coverage   : better on 0, worse on 0
+precision cover size hist : k=1:32
+INVARIANT precision over-coverage > greedy's: 0 (must be 0)
+
+--- synthetic structural types ---
+compared                  : 20000
+repo-greedy histogram     : 323 6821 6741 4450 1539 126 0 0
+bit-greedy  histogram     : 323 6821 6741 4450 1539 126 0 0
+exact      histogram     : 323 7043 6990 4410 1234 0 0 0
+precision  histogram     : 323 7028 6993 4419 1237 0 0 0
+repo-greedy total / mean  : 40439 / 2.022
+bit-greedy  total / mean  : 40439 / 2.022
+exact      total / mean  : 39189 / 1.959
+exact-full total / mean : 39189 / 1.959
+precision  total / mean  : 39219 / 1.961
+repo-greedy above optimum : 1250 (6.25%)
+bit-greedy  above optimum : 1250 (6.25%)
+optimum above repo-greedy  : 0
+mean over-coverage        : repo 17.65, exact 20.09, exact-full 16.23, precision 16.21 capabilities
+full-set min count above reduced-set min count: 0 (must be 0)
+precision vs min-count    : 30 differ, 30 use more primitives, 0 fewer
+precision over-coverage   : better on 30, worse on 0
+precision cover size hist : k=0:323 k=1:7028 k=2:6993 k=3:4419 k=4:1237
+INVARIANT precision over-coverage > greedy's: 0 (must be 0)
+
+=== time ===
+upstream greedy round_up : 28499.074 ms  (1422.677 us/type)
+bit-parallel greedy      :  576.523 ms  ( 28.780 us/type)
+exact solver (cold)      :   42.058 ms  (  2.100 us/type)
+precision solver (cold)  : 5134.165 ms  (256.298 us/type)
+exact solver (memo fill) :    5.472 ms  (  0.273 us/type)
+cover bitmap table       : 156800 words (1225.0 KiB)

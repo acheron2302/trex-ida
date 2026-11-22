@@ -196,6 +196,46 @@ TEST(plan_preserves_later_offsets)
   CHECK_EQ(t1->members[2].is_gap, false);
 }
 
+TEST(plan_survives_a_live_index_the_printer_never_named)
+{
+  // `round_up_to_c_types` replaces a type with the primitive it rounded to. The replacement is a
+  // bare primitive, so it carries no `colocated_struct_fields` edge of its own; the rounding
+  // re-attaches them, so the aggregate keeps its field and the printer names both indices. This
+  // test guards the planner against asking the printer for the name of a live index that the
+  // printer never reached (`ext_type_name_at` is fatal on those, aborting the whole plugin run).
+  Container<StructuralType> types;
+
+  StructuralType field;
+  field.upper_bound_size = 4;
+  field.copy_sizes.insert(4);
+  Index f = types.insert(field);
+
+  // The aggregate rounds to a single 8-byte primitive.
+  StructuralType agg;
+  agg.upper_bound_size = 8;
+  agg.copy_sizes.insert(8);
+  agg.colocated_struct_fields[0] = f;
+  Index a = types.insert(agg);
+
+  std::map<ExternalVariable, Index> varmap;
+  varmap.emplace(ExternalVariable("v:f@00001000"), a);
+
+  // The ctor garbage-collects against the varmap roots, so both indices are live.
+  SerializableStructuralTypes<ExternalVariable> st(
+      varmap, IndexMap<std::string>(), std::move(types));
+  trex::round_up_to_c_types(st.types_mut());
+
+  // The edge survives the rounding, so both indices stay reachable and get named.
+  PrintableCTypes<ExternalVariable> printer(st);
+  CHECK(st.types().currently_alive_canon_indices_iter().size() == 2);
+  CHECK(printer.named_indices().size() == 2);
+
+  // Planning must not throw, and the aggregate must still be planned.
+  const TypePlan plan = trexida::plan::build_plan(st, printer, 8);
+  CHECK(plan.variable_types.size() == 1);
+  CHECK_EQ(plan.variable_types[0].name, std::string("v:f@00001000"));
+}
+
 TEST(plan_fixture_offsets_are_decimal)
 {
   // The same property on the fixture the plugin ships: `struct t1 { t1* field_0; int32_t
@@ -273,10 +313,13 @@ TEST(plan_unknown_member_becomes_gap)
   CHECK_EQ(plan.gap_members, (std::size_t)1);
 }
 
-TEST(plan_padding_member_uses_its_own_width)
+TEST(plan_head_that_collides_with_a_field_is_dropped)
 {
-  // `padding[N]`: N is authoritative and is not re-derived from the neighbouring offsets - here
-  // the slot is 4 bytes wide but the gap covers all 20 the analysis saw.
+  // `padding[N]` carries the width the analysis saw, but when the aggregate's *own* type is that
+  // padding it is the head and describes the whole aggregate: here N is 20 while the first real
+  // field sits at 4. Keeping it would place the head on top of `field_4`, which IDA refuses
+  // ("overlaps with other members"). The head is dropped, its bytes become a leading gap, and the
+  // aggregate's own 20 bytes stay fully accounted for.
   Container<StructuralType> types;
   Index i4 = types.insert(int_of(4));
   StructuralType agg;
@@ -289,16 +332,26 @@ TEST(plan_padding_member_uses_its_own_width)
 
   const PlannedAggregate *t1 = find_aggregate(plan, "t1");
   CHECK(t1 != nullptr);
+  // The head claimed 20 bytes while the first field starts at 4, so it is dropped as a summary and
+  // its bytes become a leading gap.
   const PlannedMember *head = &t1->members[0];
   CHECK_EQ(head->is_gap, true);
-  CHECK_EQ(head->type_spelling, std::string("padding[20]"));
-  CHECK_EQ(head->extent, (std::size_t)20);
+  CHECK_EQ(head->extent, (std::size_t)4);
   CHECK_EQ(head->offset, (std::size_t)0);
+
   // The real member after it is untouched.
   const PlannedMember *at4 = find_member(*t1, "field_4");
   CHECK(at4 != nullptr);
   CHECK_EQ(at4->offset, (std::size_t)4);
   CHECK_EQ(at4->is_gap, false);
+
+  // And the aggregate's own 20 bytes are still fully accounted for.
+  CHECK_EQ(t1->size_known, true);
+  CHECK_EQ(t1->size, (std::size_t)20);
+  const PlannedMember *tail = &t1->members.back();
+  CHECK_EQ(tail->is_gap, true);
+  CHECK_EQ(tail->offset, (std::size_t)8);
+  CHECK_EQ(tail->extent, (std::size_t)12);
 }
 
 TEST(plan_drops_unknown_extent)
@@ -402,10 +455,13 @@ TEST(plan_union_gap_alternative_at_zero)
   CHECK_EQ(plan.gap_members, (std::size_t)1);
 }
 
-TEST(plan_flexible_array_last)
+TEST(plan_flexible_array_is_sized_when_the_total_is_known)
 {
-  // A struct whose last colocated field is the struct itself prints as `T[]`, and that member
-  // becomes a flexible array member (nelems == 0, extent 0).
+  // A struct whose last colocated field is the struct itself prints as `T[]`. When the aggregate's
+  // total is known the slot bounds that array, so it becomes `T[slot]` and covers the tail — a
+  // zero-length member there would leave the aggregate's own bytes unaccounted for. Only an
+  // unbounded trailing `T[]` (no known total) stays zero-length, and that is what
+  // `build_member_type` emits `nelems == 0` for.
   Container<StructuralType> types;
   StructuralType flex;
   flex.observed_array = true;
@@ -423,9 +479,9 @@ TEST(plan_flexible_array_last)
   const PlannedMember *last = &t1->members.back();
   CHECK_EQ(last->offset, (std::size_t)8);
   CHECK_EQ(last->is_flexible_array, true);
-  CHECK_EQ(last->extent, (std::size_t)0);
+  CHECK_EQ(last->extent, (std::size_t)16); // 24 - 8
   CHECK_EQ(last->is_gap, false);
-  // Nothing but the flexible array member may follow it.
+  // Nothing may follow it: it already reaches the aggregate's end.
   for ( const PlannedMember &m : t1->members )
     if ( m.is_flexible_array )
       CHECK(&m == last);

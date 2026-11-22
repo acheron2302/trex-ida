@@ -229,6 +229,12 @@ std::string PrintableCTypes<ExtVar>::ext_type_name_at(Index idx) const
 }
 
 template <class ExtVar>
+const std::map<Index, std::string> &PrintableCTypes<ExtVar>::named_indices() const
+{
+  return external_type_name_.map();
+}
+
+template <class ExtVar>
 const CType *PrintableCTypes<ExtVar>::ctype_at(const std::string &name) const
 {
   return ctypes_.get(name);

@@ -59,7 +59,24 @@ public:
   explicit PrintableCTypes(const SerializableStructuralTypes<ExtVar> &stypes);
 
   /// Get the external type name for an index (the public read-only view).
+  ///
+  /// Mirrors upstream `ext_type_name_at`, which unwraps the name and therefore panics for an
+  /// index the printer never named. Callers that walk a container rather than the variable map
+  /// must use `named_indices()` instead: the printer names only the indices it reached, and
+  /// rounding can leave a live index unnamed (see `named_indices`).
   std::string ext_type_name_at(Index idx) const;
+
+  /// Every index the printer named, with the name it gave it. The key is the canonical index,
+  /// the value the external type name (`t1`, `uint32_t`, `t1*`, ...).
+  ///
+  /// The printer names the indices it walks from the variable map, so this is a subset of the
+  /// container's live indices: `round_up_to_c_types` replaces a type with the primitive it
+  /// rounded to, which drops that type's `colocated_struct_fields` edges, and the children left
+  /// behind stay live in the container while the printer never reaches them. Use this map to ask
+  /// "what is this index called?" without tripping over an index that has no name.
+  ///
+  /// Valid for the lifetime of this printer.
+  const std::map<Index, std::string> &named_indices() const;
 
   /// The CType stored under `name`, or nullptr when the printer never stored one (a builtin
   /// spelling such as `uint32_t`, `code`, `padding[N]`, or a pointer spelling such as `t1*`).

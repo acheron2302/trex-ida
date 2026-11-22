@@ -274,11 +274,36 @@ any more. Instead:
   or byte blob of the variable's own width, so it still gets a type;
 * types are assigned with `modify_user_lvar_info` and the affected functions are refreshed. The
   message window reports applied/skipped counts, the reasons, and every type that could not be
-  installed (`[trexida] type problem: ...`).
+  installed (`[trexida] type problem: ...`);
+* the plan is built from the printer's own names (`PrintableCTypes::named_indices()`), not from the
+  container's live indices. Rounding may replace a type with the primitive it rounded to, and a
+  child whose only edge was that type's `colocated_struct_fields` is then left live but unreachable
+  by the printer, so asking it for that child's name would abort the run;
+* every planned member has a real width and every byte of a planned struct is covered by some
+  member. A slot wider than the member that occupies it gets a `gap_` member for the remainder
+  rather than an implicit hole, so nothing the analysis never observed is silently attributed to a
+  neighbour and no member is installed zero-width (IDA drops a zero-width member's place in the
+  layout);
+* the printer's head member is the aggregate's own type and is as wide as the aggregate, so a
+  co-located field that starts inside its width cannot coexist with it. The specific field wins: the
+  head is dropped and its bytes become a gap, which is the difference between a plan IDA accepts and
+  one it rejects as "overlaps with other members". A member whose type is wider than its slot
+  shadows the next one the same way;
+* a member that is unrepresentable and has no slot of its own is dropped. Its slot is zero only
+  when a neighbour already sits at that offset, so the bytes stay covered and only the marker is
+  lost;
+* pointer targets keep their shape: `T[N]*` resolves to a pointer to `T[N]`, and a `T[]*` whose
+  element is not a known type becomes `void *` rather than a pointer to a one-byte array;
+* a variable is located through the key the frontend built for it (`<lvar>@<func>@<ea-hex>`). The
+  function name is part of that key and a C++-mangled name contains '@' itself, so the key is split
+  from the right (`split_variable_key`) rather than on the second '@'.
 
 The plan is also what the types window renders, so the window and the database cannot disagree
 about an offset. `tests/test_type_plan.cpp` covers the planner without a database;
-`tests/e2e/test_local_types.py` covers the installed types in IDA.
+`tests/e2e/test_local_types.py` covers the installed types in IDA, including that no member is
+zero-width, that no byte of a trex struct is left uncovered, that an unknown element type is
+spelled as a flat byte blob rather than an array of one-byte arrays, and that no installed type or
+applied variable refers to an aggregate that is not itself installed.
 
 ## Verification
 
@@ -325,6 +350,7 @@ together. The deliberate differences:
 | `InferenceConfig` can be re-initialised | Upstream asserts the global is initialised once from the command line; the plugin runs inference repeatedly inside one IDA process. |
 | The GraphViz dump's labels/escaping are rendered minimally | The differential gate compares what the file encodes (nodes, labelled edges, shapes) instead of the Rust `dot` crate's formatting; the SSA dump remains byte-compared. |
 | The write-back installs native types instead of repairing C text | IDA cannot store `void` members, unsized arrays or unknown-width types, and re-parsing the printed C lost the offsets (see [Notes on the write-back](#notes-on-the-write-back)). |
+| `round_up_to_c_types` keeps a type's identity when a rewrite replaces it | The `undefined-N`→integer and signed/unsigned rewrites substitute a bare primitive's structural type. Upstream drops everything the primitive does not carry — `pointer_to`, `colocated_struct_fields`, `observed_array`, the IL-constant marker — so an aggregate whose capabilities one primitive happens to satisfy is flattened to a scalar and its fields are lost. The port re-attaches them, which keeps those members in the `.trex.c` and in the type library. The gate's corpus does not reach this shape, so the pinned comparisons stay byte-identical. |
 
 ## Attribution
 

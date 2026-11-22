@@ -2,15 +2,16 @@
 
 Driven by tests/e2e/test_local_types.py with `idat -A -S verify_local_types.py`, after the
 plugin ran "infer all" then "apply". Walks the local type library, prints one machine-parsable
-line per aggregate and per member, and one line per variable that now carries a trex type.
+line per aggregate and per member, and one line per variable that now carries an aggregate type.
 
     LOCAL_TYPE t1 struct size=12 nmembers=2
     LOCAL_MEMBER t1 field_0 off=0 size=64 gap=0 type=t1 *
     LOCAL_MEMBER t1 gap_field_8 off=64 size=8 gap=1 type=uint8_t[8]
     LOCAL_VAR <ea> <name> t1 *
 
-`off` / `size` are the raw member bit offsets and sizes as IDA reports them. Exit code 0 = at
-least one trex aggregate is installed.
+`off` / `size` are the raw member bit offsets and sizes as IDA reports them. `<name>` is the
+variable's saved name, or "-" when the plugin set the type without renaming the variable.
+Exit code 0 = at least one trex aggregate is installed.
 """
 
 import ida_auto
@@ -47,8 +48,35 @@ for name in til.named_types():
 print("LOCAL_TYPE_TOTAL %d" % total_types)
 
 # Which variables now point at a trex aggregate?
+#
+# The plugin sets the type of a variable but never renames it, so the saved lvar info carries
+# an empty name; print "-" for it so every line has the documented three fields.
+#
+# Only the aggregates count here: a variable whose type names one of them is the proof that
+# the emitted types are actually used. Matching is per token, not per substring, so the type
+# `t28` does not match an aggregate named `t2`.
+aggregate_names = set()
+for name in til.named_types():
+    tif = tinfo_named(str(name))
+    if tif is not None and tif.is_udt():
+        aggregate_names.add(str(name))
+
+
+def names_in(text):
+    """The aggregate names that appear in `text` as whole tokens."""
+    tokens = set()
+    token = ""
+    for ch in text + " ":
+        if ch.isalnum() or ch == "_":
+            token += ch
+        else:
+            if token:
+                tokens.add(token)
+            token = ""
+    return tokens & aggregate_names
+
+
 written = 0
-named_types = set(str(n) for n in til.named_types())
 qty = ida_funcs.get_func_qty()
 for i in range(qty):
     fn = ida_funcs.getn_func(i)
@@ -61,12 +89,11 @@ for i in range(qty):
         if entry.type.empty():
             continue
         printed = str(entry.type)
-        hits = [t for t in named_types if t in printed]
-        if not hits:
+        if not names_in(printed):
             continue
         written += 1
         if written <= 8:
-            print("LOCAL_VAR %X %s %s" % (fn.start_ea, str(entry.name), printed))
+            print("LOCAL_VAR %X %s %s" % (fn.start_ea, str(entry.name) or "-", printed))
 print("LOCAL_VAR_TOTAL %d" % written)
 
 idc.qexit(0 if total_types > 0 else 1)

@@ -111,6 +111,32 @@ bool resolve_aggregate(til_t *til, const TypePlan &plan, const std::string &name
                              agg->is_union ? BTF_UNION : BTF_STRUCT, /*resolve=*/false);
 }
 
+/// Whether `spelling` bottoms out in something the plan or the builtins actually know.
+///
+/// Used to tell a real element type from one that `resolve_spelling` would only satisfy with its
+/// byte-blob fallback, which would otherwise turn `T[]*` into `_BYTE (*)[1]`.
+bool is_known_spelling(const TypePlan &plan, const std::string &spelling)
+{
+  if ( spelling.empty() )
+    return false;
+  if ( spelling == "void" || spelling == "code" )
+    return true;
+  std::string s = spelling;
+  if ( s.back() == '*' )
+  {
+    s.pop_back();
+    while ( !s.empty() && s.back() == ' ' )
+      s.pop_back();
+    return is_known_spelling(plan, s);
+  }
+  std::string elem;
+  if ( fixed_array_count(s, &elem) != 0 )
+    return is_known_spelling(plan, elem);
+  if ( s.size() > 2 && s.compare(s.size() - 2, 2, "[]") == 0 )
+    return is_known_spelling(plan, s.substr(0, s.size() - 2));
+  return find_aggregate(plan, s) != nullptr || builtin_types().count(s) != 0;
+}
+
 /// Resolve one spelling into `out`. `width` is only consulted for the forms whose length is not
 /// written in the spelling: `T[]` and anything that ends up unknown.
 bool resolve_spelling(til_t *til, const TypePlan &plan, const std::string &spelling,
@@ -143,10 +169,25 @@ bool resolve_spelling(til_t *til, const TypePlan &plan, const std::string &spell
     if ( base != "code" && base != "void" )
     {
       std::string elem;
-      if ( fixed_array_count(base, &elem) != 0 )
-        resolved = resolve_spelling(til, plan, elem, 0, &pointee);
+      if ( const std::size_t n = fixed_array_count(base, &elem); n != 0 )
+      {
+        // `T[N]*` points at an array of N, not at one T: keep the extent. An unknown element keeps
+        // the extent as a byte blob instead of collapsing to `void *`.
+        tinfo_t element;
+        if ( is_known_spelling(plan, elem) && resolve_spelling(til, plan, elem, 0, &element) )
+          resolved = pointee.create_array(element, (uint32)n);
+        else
+          resolved = byte_array(n, &pointee);
+      }
       else if ( base.size() > 2 && base.compare(base.size() - 2, 2, "[]") == 0 )
-        resolved = resolve_spelling(til, plan, base.substr(0, base.size() - 2), 0, &pointee);
+      {
+        // A pointer to an array of an *unknown* element is still just a pointer. Without this
+        // check the blob fallback inside `resolve_spelling` would succeed and make it a pointer to
+        // a one-byte array.
+        const std::string inner = base.substr(0, base.size() - 2);
+        if ( is_known_spelling(plan, inner) )
+          resolved = resolve_spelling(til, plan, inner, 0, &pointee);
+      }
       else if ( resolve_aggregate(til, plan, base, &pointee) )
         resolved = true;
       else if ( auto it = builtin_types().find(base); it != builtin_types().end() )
@@ -178,11 +219,13 @@ bool resolve_spelling(til_t *til, const TypePlan &plan, const std::string &spell
   }
 
   // `T[]`: the element count is not in the spelling, so it comes from the observed width when
-  // that divides evenly, and from a byte blob when it does not.
+  // that divides evenly, and from a byte blob when it does not. An element that is not a known
+  // type keeps its bytes but not its shape: `_BYTE[N][1]` would be a needless indirection.
   if ( spelling.size() > 2 && spelling.compare(spelling.size() - 2, 2, "[]") == 0 )
   {
+    const std::string inner = spelling.substr(0, spelling.size() - 2);
     tinfo_t base;
-    if ( resolve_spelling(til, plan, spelling.substr(0, spelling.size() - 2), 0, &base) )
+    if ( is_known_spelling(plan, inner) && resolve_spelling(til, plan, inner, 0, &base) )
     {
       const std::size_t elem_size = base.get_size();
       if ( elem_size != 0 && width != 0 && width % elem_size == 0 )
@@ -222,6 +265,11 @@ bool build_member_type(til_t *til, const TypePlan &plan, const PlannedMember &m,
     const std::string &spelling = m.type_spelling;
     if ( spelling.size() <= 2 || spelling.compare(spelling.size() - 2, 2, "[]") != 0 )
       return false;
+    // A width is known when something sits after the member (or the aggregate has a size): let the
+    // ordinary `T[]` path derive the element count from it. Only a genuinely unbounded member
+    // stays a zero-element array.
+    if ( m.extent != 0 )
+      return resolve_spelling(til, plan, spelling, m.extent, out);
     tinfo_t elem;
     if ( !resolve_spelling(til, plan, spelling.substr(0, spelling.size() - 2), 0, &elem) )
       return false;
@@ -309,10 +357,32 @@ EmitStats emit_local_types(til_t *til, const TypePlan &plan)
                                  + m.type_spelling + "`");
         continue;
       }
-      if ( add_member(tif, m, &member_type, &stats.normalized_alternatives) != TERR_OK )
+      const tinfo_code_t add_rc =
+          add_member(tif, m, &member_type, &stats.normalized_alternatives);
+      if ( add_rc != TERR_OK )
       {
+        // The kernel can reject a member outright. A by-value cycle is the usual reason
+        // (`TERR_NESTED`): a struct that reaches itself through by-value members has no finite C
+        // layout. Keep the bytes in place as an opaque gap rather than leaving a hole, which is
+        // also what a direct self-reference already becomes in the plan.
+        if ( !m.is_gap && m.extent != 0 )
+        {
+          PlannedMember gap = m;
+          gap.name = "gap_" + m.name;
+          gap.is_gap = true;
+          gap.is_flexible_array = false;
+          tinfo_t blob;
+          if ( byte_array(gap.extent, &blob)
+               && add_member(tif, gap, &blob, &stats.normalized_alternatives) == TERR_OK )
+          {
+            ++stats.gap_members;
+            continue;
+          }
+        }
         ++stats.dropped_members;
-        stats.failures.push_back(agg.name + "." + m.name + ": member rejected");
+        stats.failures.push_back(agg.name + "." + m.name + " (off " + std::to_string(m.offset)
+                                 + ", " + std::to_string(m.extent) + " byte(s)): member rejected ("
+                                 + tinfo_errstr(add_rc) + ")");
         continue;
       }
       if ( m.is_gap )
@@ -322,7 +392,10 @@ EmitStats emit_local_types(til_t *til, const TypePlan &plan)
     // 4. Recalculate the field alignments from the members that are now there (an anonymous type,
     //    not a typeref). SUDT_GAPS is deliberately not passed: the gap members are already
     //    explicit, and letting the kernel insert more would duplicate them.
-    if ( !tif.calc_udt_aligns(SUDT_ALIGN) )
+    // Unions carry no offsets (every alternative is at 0) and the kernel derives their alignment
+    // from the widest alternative; asking it to recalculate fails on them and the result is already
+    // correct, so it is only asked for structs.
+    if ( !agg.is_union && !tif.calc_udt_aligns(SUDT_ALIGN) )
       stats.failures.push_back(agg.name + ": could not recalculate the member alignments");
 
     // 5. The observed total, when there is one. A rejection here is recorded, not fatal: the

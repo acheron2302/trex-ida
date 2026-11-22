@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdio>
 #include <map>
 #include <optional>
 #include <set>
@@ -107,11 +108,18 @@ std::optional<std::pair<std::string, std::size_t>> fixed_array(const std::string
 
 /// A structural index for a printer type name, or nullopt when no live type carries that name.
 ///
-/// The mapping is built from the printer itself: it walks every live canonical index in `types_`
-/// (the very container the printer rounded and named) and asks it for that index's external name.
+/// The mapping is built from the printer itself: it walks the indices the printer named and
+/// inverts that map, so a name always resolves to the index that produced it.
 /// `stypes.type_names()` cannot be used for this: the serializer leaves it empty
 /// (structural_serialize.cpp:531), in which case `type_name()` only answers `t{idx}` — a name the
 /// printer never issues.
+///
+/// The printer names only the indices it reached from the variable map, and that set can be
+/// smaller than the container's live indices: `round_up_to_c_types` may replace a type with the
+/// primitive it rounded to, and any child whose only edge was that type's
+/// `colocated_struct_fields` is left live but unreachable. Walking the container instead would
+/// ask the printer for the name of an index it never named, which is fatal
+/// (`ext_type_name_at` unwraps).
 ///
 /// Two indices may carry one name (a union's alternatives intern to a single CType,
 /// c_type_printer.cpp:355-370); the first wins, which is enough because both describe the same
@@ -119,14 +127,10 @@ std::optional<std::pair<std::string, std::size_t>> fixed_array(const std::string
 class NameIndex
 {
 public:
-  NameIndex(const trex::Container<StructuralType> &types,
-            const trex::PrintableCTypes<trex::ExternalVariable> &printer)
+  explicit NameIndex(const trex::PrintableCTypes<trex::ExternalVariable> &printer)
   {
-    for ( const Index &idx : types.currently_alive_canon_indices_iter() )
-    {
-      const Index canon = types.get_canonical_index(idx);
-      by_name_.emplace(printer.ext_type_name_at(canon), canon);
-    }
+    for ( const auto &kv : printer.named_indices() )
+      by_name_.emplace(kv.second, kv.first);
   }
 
   const Index *find(const std::string &name) const
@@ -187,7 +191,7 @@ public:
     : stypes_(stypes),
       types_(stypes.types()),
       printer_(printer),
-      names_(stypes.types(), printer),
+      names_(printer),
       pointer_size_(pointer_size)
   {
   }
@@ -202,28 +206,56 @@ public:
       if ( ctype.kind != CType::Kind::Struct && ctype.kind != CType::Kind::Union )
         continue;
 
+      // A CType can exist without an owning index. A union that is also an array element is stored
+      // under its own name *and* as the element of `T[]`, but the printer names its index `T[]`, so
+      // the bare name never gets one. Planning it from the CType alone still gives the array a real
+      // element type; only the per-member observed sizes are lost, and those fall back to the slot.
       const Index *found = names_.find(name);
-      if ( found == nullptr )
-        continue;
-      const Index canon = types_.get_canonical_index(*found);
+      const bool have_canon = found != nullptr;
+      const Index canon = have_canon ? types_.get_canonical_index(*found) : Index();
 
       PlannedAggregate agg;
       agg.name = name;
       agg.is_union = (ctype.kind == CType::Kind::Union);
-      const std::optional<AggregateSize> total = types_.get(canon).aggregate_size(types_, 64);
-      agg.size_known = total.has_value() && total->kind == AggregateSize::Kind::Definite;
-      agg.size = agg.size_known ? total->value : 0;
+      if ( have_canon )
+      {
+        const std::optional<AggregateSize> total = types_.get(canon).aggregate_size(types_, 64);
+        agg.size_known = total.has_value() && total->kind == AggregateSize::Kind::Definite;
+        agg.size = agg.size_known ? total->value : 0;
+      }
+
+      // The printer can spell the aggregate's own type as `padding[N]`, which claims N bytes for
+      // the aggregate as a whole even when the field list reaches less far (an unsized trailing
+      // member makes `aggregate_size` indefinite). That claim has to be in place before the slots
+      // are computed, since a member's slot is bounded by the total.
+      if ( !agg.is_union && !ctype.struct_fields.empty() )
+      {
+        if ( const auto claimed = padding_extent(ctype.struct_fields.front().second) )
+        {
+          if ( *claimed > agg.size )
+          {
+            agg.size = *claimed;
+            agg.size_known = true;
+          }
+        }
+      }
 
       if ( agg.is_union )
         plan_union(agg, ctype);
       else
-        plan_struct(agg, ctype, canon);
+        plan_struct(agg, ctype, canon, have_canon);
+
+      // A stored CType can still have no members (a struct the printer named but never filled). An
+      // empty aggregate has no usable size and would only clutter the library, so it is not planned.
+      if ( agg.members.empty() )
+        continue;
 
       if ( agg.size_known )
         known_sizes_.emplace(agg.name, agg.size);
       plan.aggregates.push_back(std::move(agg));
     }
 
+    reconcile_members(plan.aggregates);
     order_aggregates(plan.aggregates);
     plan_variables(plan);
     plan.dropped_members = dropped_;
@@ -232,7 +264,8 @@ public:
   }
 
 private:
-  void plan_struct(PlannedAggregate &agg, const CType &ctype, const Index &canon)
+  void plan_struct(PlannedAggregate &agg, const CType &ctype, const Index &canon,
+                   bool have_canon)
   {
     const auto &fields = ctype.struct_fields;
     if ( fields.empty() )
@@ -240,7 +273,10 @@ private:
 
     // `struct_fields[0]` is the aggregate's own (offset 0) head type; `struct_fields[k + 1]`
     // corresponds to the k-th entry of `colocated_struct_fields` (c_type_printer.cpp:449-465).
+    // Without an owning index there is no structural type to read them from, and every member falls
+    // back to its slot below.
     std::vector<Index> field_index(fields.size());
+    if ( have_canon )
     {
       std::size_t k = 1;
       for ( const auto &kv : types_.get(canon).colocated_struct_fields )
@@ -251,7 +287,24 @@ private:
       }
     }
 
-    for ( std::size_t k = 0; k < fields.size(); ++k )
+    // The head is the aggregate's own type, so it is as wide as the aggregate. A co-located field
+    // that starts inside that width cannot coexist with it — IDA refuses the overlap, and upstream's
+    // text output is already inconsistent there. The specific field is the more useful statement,
+    // so the head is dropped and `reconcile_members` fills the bytes it would have covered.
+    bool head_kept = true;
+    if ( fields.size() > 1 && fields[1].first > 0 )
+    {
+      const std::optional<std::size_t> head_width =
+        spelling_size(fields.front().second, known_sizes_, pointer_size_);
+      if ( head_width.has_value() && fields[1].first < *head_width )
+      {
+        ++dropped_;
+        head_kept = false;
+      }
+    }
+    const std::size_t head_from = head_kept ? 0 : 1;
+
+    for ( std::size_t k = head_from; k < fields.size(); ++k )
     {
       const std::size_t offset = fields[k].first;
       const std::string &spelling = fields[k].second;
@@ -266,7 +319,7 @@ private:
       // whole aggregate's observed size (it covers the colocated fields too), so its slot extent
       // is used instead.
       std::size_t extent = slot_extent;
-      if ( k != 0 )
+      if ( k != 0 && have_canon )
       {
         if ( const std::optional<std::size_t> observed = types_.get(field_index[k]).observed_size() )
           extent = *observed;
@@ -282,24 +335,41 @@ private:
           ++dropped_;
           continue;
         }
-        agg.members.push_back(gap_member(spelling, offset, gap_extent));
+        // `N` is authoritative, except that it can describe the whole aggregate rather than this
+        // slot: when the aggregate's own type is `padding[N]` it is the head, and the real fields
+        // sit inside it. Never let a gap cover a sibling.
+        const std::size_t fitted = ( slot_extent != 0 && gap_extent > slot_extent )
+                                     ? slot_extent
+                                     : gap_extent;
+        agg.members.push_back(gap_member(spelling, offset, fitted));
         continue;
       }
       if ( why == Unrepresentable::PointerToArrayOfUnknown )
       {
-        agg.members.push_back(gap_member(spelling, offset, extent));
+        // `T[]*` is still a pointer, so its width is the pointer width even when the slot extent
+        // came out unknown (the last member of an aggregate whose total size is unknown). A
+        // zero-width gap would drop the field from the layout altogether.
+        agg.members.push_back(gap_member(spelling, offset, extent != 0 ? extent : pointer_size_));
         continue;
       }
 
       if ( std::optional<std::string> elem = unsized_array_base(spelling); elem.has_value() )
       {
-        agg.members.push_back(make_member(spelling, offset, 0));
+        // An unsized array only has zero elements when nothing bounds it (it is the last member and
+        // the aggregate size is unknown). The slot is what bounds it otherwise, so the element count
+        // follows the slot rather than the element type's own width.
+        const std::size_t arr_extent = slot_extent != 0 ? slot_extent : extent;
+        agg.members.push_back(make_member(spelling, offset, arr_extent));
         agg.members.back().is_flexible_array = true;
         continue;
       }
 
       if ( why == Unrepresentable::Plain )
       {
+        // Nothing unrepresentable gets a slot of its own: it merges into a gap over its slot. A
+        // zero slot means a neighbour already sits at this offset (the head against the first
+        // co-located field at 0 is the usual case), so the bytes are covered and only the marker
+        // is lost.
         if ( slot_extent == 0 )
         {
           ++dropped_;
@@ -309,7 +379,103 @@ private:
         continue;
       }
 
-      agg.members.push_back(make_member(spelling, offset, extent));
+      // A member cannot be installed without a width. The slot supplies it, and when the
+      // aggregate's total is unknown the type itself can: a single-field aggregate is exactly that
+      // case.
+      std::size_t used_extent = extent;
+      if ( used_extent == 0 )
+      {
+        if ( const auto sized = spelling_size(spelling, known_sizes_, pointer_size_) )
+          used_extent = *sized;
+        else
+        {
+          ++dropped_;
+          continue;
+        }
+      }
+      agg.members.push_back(make_member(spelling, offset, used_extent));
+    }
+  }
+
+  /// Reconcile each struct's members now that every aggregate's size is known.
+  ///
+  /// Two things can be wrong with the printer's field list once widths are known:
+  ///
+  /// * a member can be shadowed. A type that is wider than its slot runs over the member after it,
+  ///   which IDA refuses with "overlaps with other members". The earlier member wins and the
+  ///   shadowed one is dropped; the head is handled the same way, but earlier, because it is the
+  ///   aggregate's own type and is known to span the fields.
+  /// * a member's slot can run past its own width. What the two leave uncovered is unobserved
+  ///   bytes; record a gap there rather than leaving an implicit hole.
+  ///
+  /// This runs after planning so that a member typed by an aggregate planned later still resolves
+  /// its width.
+  void reconcile_members(std::vector<PlannedAggregate> &aggs)
+  {
+    for ( PlannedAggregate &agg : aggs )
+    {
+      // A union needs neither: every alternative starts at 0, the union is already as wide as its
+      // widest alternative, and a member at a non-zero offset is invalid in a union.
+      if ( agg.is_union )
+        continue;
+
+      // Pass 1: decide which members survive. A member that starts inside the width of one already
+      // kept is shadowed — the printer's head is the aggregate itself and spans co-located fields,
+      // and a member whose type is wider than its slot runs over its successor.
+      std::vector<PlannedMember> kept;
+      kept.reserve(agg.members.size());
+      std::size_t covered_end = 0;
+      for ( const PlannedMember &m : agg.members )
+      {
+        if ( m.offset < covered_end )
+        {
+          ++dropped_; // shadowed by an earlier member
+          continue;
+        }
+        std::size_t own = m.extent;
+        if ( !m.is_gap && !m.is_flexible_array )
+        {
+          if ( const auto sized = spelling_size(m.type_spelling, known_sizes_, pointer_size_) )
+            own = *sized;
+        }
+        covered_end = std::max(covered_end, m.offset + own);
+        kept.push_back(m);
+      }
+      if ( kept.empty() )
+      {
+        agg.members.clear();
+        continue;
+      }
+
+      // Pass 2: every gap between two survivors (and before the first, when the head was dropped)
+      // becomes a gap member, so no byte of the aggregate is left implicit.
+      std::vector<PlannedMember> filled;
+      filled.reserve(kept.size() * 2);
+      if ( kept.front().offset > 0 )
+        filled.push_back(gap_member(std::string("void"), 0, kept.front().offset));
+
+      for ( std::size_t i = 0; i < kept.size(); ++i )
+      {
+        const PlannedMember &m = kept[i];
+        filled.push_back(m);
+
+        const std::size_t next =
+          (i + 1 < kept.size()) ? kept[i + 1].offset : (agg.size_known ? agg.size : m.offset);
+        const std::size_t own_end = m.offset + (m.is_gap || m.is_flexible_array
+                                                   ? m.extent
+                                                   : spelling_size(m.type_spelling, known_sizes_,
+                                                                   pointer_size_)
+                                                       .value_or(m.extent));
+        if ( next > own_end )
+          filled.push_back(gap_member(m.type_spelling, own_end, next - own_end));
+      }
+
+      // A total smaller than one of its own members is not trustworthy: the member's type is what
+      // was observed, and IDA sizes a struct from its members.
+      if ( agg.size_known && covered_end > agg.size )
+        agg.size_known = false;
+
+      agg.members = std::move(filled);
     }
   }
 
@@ -360,7 +526,7 @@ private:
         continue;
       }
       if ( m.extent == 0 ) // not a `padding[N]`: the gap spans the whole union
-        m.extent = agg.size_known ? agg.size : max_representable;
+        m.extent = std::max(max_representable, agg.size_known ? agg.size : 0);
       if ( m.extent == 0 )
       {
         ++dropped_;
@@ -371,6 +537,16 @@ private:
       kept.push_back(std::move(m));
     }
     agg.members = std::move(kept);
+
+    // A union is exactly as wide as its widest alternative. `aggregate_size` cannot supply that:
+    // it walks `colocated_struct_fields`, which is keyed by offset, so for a union — where every
+    // alternative sits at 0 — only one alternative survives the map and the "size" comes back as
+    // that one's. Take the widest alternative instead.
+    if ( max_representable != 0 || agg.size_known )
+    {
+      agg.size = std::max(max_representable, agg.size_known ? agg.size : 0);
+      agg.size_known = true;
+    }
   }
 
   Unrepresentable classify(const std::string &spelling, const std::string &self) const

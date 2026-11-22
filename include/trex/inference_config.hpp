@@ -6,10 +6,32 @@
 // initialised once. The port keeps the same global and the same defaults, but allows
 // re-initialisation because the IDA plugin runs inference repeatedly in one process.
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
 namespace trex {
+
+/// Phase-5 rounding strategy. Repo-local: upstream has no counterpart, so this is a plain
+/// InferenceConfig field rather than a ConfigFlag (whose order mirrors upstream's CLI enum).
+enum class TypeRoundingAlgorithm
+{
+  UpstreamGreedy = 0,      ///< Default: the ported elimination greedy (upstream `round_up`).
+  ExactWeightedPrecision,  ///< Exact lexicographic (weighted over-coverage, count) search.
+};
+
+/// Per-capability-class weights for `TypeRoundingAlgorithm::ExactWeightedPrecision`. The
+/// objective minimises the total weight of the capabilities a cover provides beyond the target
+/// (research/type-rounding-algorithms.md §4.6a).
+struct TypeRoundingWeights
+{
+  uint64_t is_pointer = 1'000'000;
+  uint64_t is_code = 10'000;
+  uint64_t float_op = 100;
+  uint64_t weak_flag = 10;
+  uint64_t unsigned_integer_op = 2;
+  uint64_t default_weight = 1;
+};
 
 struct InferenceConfig
 {
@@ -39,6 +61,11 @@ struct InferenceConfig
   /// Configuration for the IDA frontend only (no upstream counterpart): directory for
   /// `inference-log-*.dot` files when `dump_inference_log_dot_files` is set. Empty = current dir.
   std::string dot_output_dir;
+
+  /// Phase-5 rounding strategy; the default keeps the byte-for-byte upstream port.
+  TypeRoundingAlgorithm type_rounding_algorithm = TypeRoundingAlgorithm::UpstreamGreedy;
+  /// Weights used only by `TypeRoundingAlgorithm::ExactWeightedPrecision`.
+  TypeRoundingWeights type_rounding_weights;
 };
 
 /// Advanced configuration options to tweak inference behaviour (upstream `-Z` flags).

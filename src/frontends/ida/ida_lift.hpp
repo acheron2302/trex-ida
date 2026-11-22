@@ -104,4 +104,28 @@ struct IdaLiftResult
 /// inconsistencies; per-function decompiler failures are reported through `IdaLiftResult`.
 IdaLiftResult lift_microcode(const IdaLiftOptions &options);
 
+/// The key that identifies one reported variable: `<lvar>@<func>@<ea-hex>`.
+///
+/// The function name is part of the key, and a C++-mangled name contains '@' itself
+/// (`??$?RV<lambda_...>@@AEAV...@@Z`), so the key cannot be split on the second '@'. Split it
+/// with `split_variable_key` instead.
+std::string variable_key(const VariableRow &row);
+
+/// The three parts of a `<lvar>@<func>@<ea-hex>` key.
+///
+/// `lvar` is the IDA variable name (never contains '@'), `func` the (possibly mangled) function
+/// name, `ea_hex` the function's entry address in hex. `ea` is that address parsed.
+struct VariableKey
+{
+  std::string lvar;
+  std::string func;
+  std::string ea_hex;
+  ea_t ea = BADADDR;
+  bool valid = false;
+};
+
+/// Split a `<lvar>@<func>@<ea-hex>` key. The function name may contain '@', so the split walks
+/// from the right: the trailing hex cannot contain a '@', so the last '@' ends the function name.
+VariableKey split_variable_key(const std::string &key);
+
 } // namespace trex::ida

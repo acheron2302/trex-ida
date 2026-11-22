@@ -86,13 +86,20 @@ def main():
         if m:
             var_types.append(m.group(3))
 
+    # Trex aggregates are the ones carrying our own member names; the library also holds IDA's
+    # MSVC records, which answer to neither.
+    def is_trex(entry):
+        return any(re.match(r"^(gap_)?(field|alt)_\d+$", m[0]) for m in entry["members"])
+
     # ---- 1. the apply action still writes variable types
     m = re.search(r"applied inferred types: (\d+) variable\(s\) updated", text)
     check(m is not None and int(m.group(1)) > 0,
           "apply action updated variable types (got %s)" % (m.group(1) if m else "nothing"))
 
-    # ---- 2. at least one aggregate reached the type library
-    structs = [n for n, t in types.items() if t["kind"] == "struct"]
+    # ---- 2. at least one aggregate reached the type library. Trex aggregates are the `tN`-named
+    #        ones; the library also holds IDA's own MSVC records.
+    structs = [n for n in types
+               if re.fullmatch(r"t\d+", n) and types[n]["kind"] == "struct"]
     check(len(structs) > 0, "%d trex struct(s) in the local type library" % len(structs))
 
     # ---- 3. members are ordered and never overlap. Only structs can be checked for overlap:
@@ -123,12 +130,22 @@ def main():
     # ---- 5. gap members cover exactly the bytes between their neighbours
     bad_gaps = []
     gap_total = 0
+    bad_union_gaps = []
     for name, entry in sorted(types.items()):
+        if not is_trex(entry):
+            continue
         members = sorted(entry["members"], key=lambda x: x[1])
         for i, (mname, off, size, gap, printed) in enumerate(members):
             if not gap:
                 continue
             gap_total += 1
+            if entry["kind"] == "union":
+                # Every alternative sits at 0, so "the bytes up to the next member" is degenerate.
+                # An unrepresentable alternative stands for the whole union, so it spans it.
+                if size != entry["size"] * 8:
+                    bad_union_gaps.append("%s.%s size=%d expected %d"
+                                          % (name, mname, size, entry["size"] * 8))
+                continue
             if i + 1 < len(members):
                 expect = members[i + 1][1] - off
             else:
@@ -137,9 +154,74 @@ def main():
                 bad_gaps.append("%s.%s size=%d expected %d" % (name, mname, size, expect))
     check(gap_total > 0, "%d gap member(s) installed" % gap_total)
     check(not bad_gaps, "gap members span exactly their uncovered bytes (%s)" % bad_gaps[:3])
+    check(not bad_union_gaps, "every union gap spans its union (%s)" % bad_union_gaps[:3])
 
-    # ---- 6. a variable's type names an aggregate that is really in the library
-    linked = [v for v in var_types if any(n in v for n in types)]
+    # ---- 6. every byte of a trex struct is accounted for, and no member is zero-width.
+    #        A member that occupies nothing (an unresolved `T[]`, a slot of unknown extent) or an
+    #        implicit hole both mean the layout is only partly recovered: the decompiler then shows
+    #        a member that covers nothing, or bytes no member reaches. Trex types are the ones
+    #        carrying our member names; IDA's own MSVC types may have padding holes.
+    uncovered = []
+    zero_width = []
+    for name, entry in sorted(types.items()):
+        if not is_trex(entry):
+            continue
+        for mname, off, size, gap, printed in entry["members"]:
+            if size == 0:
+                zero_width.append("%s.%s" % (name, mname))
+        if entry["kind"] != "struct" or entry["size"] == 0:
+            continue
+        covered = bytearray(entry["size"])
+        for mname, off, size, gap, printed in entry["members"]:
+            for b in range(off // 8, min(entry["size"], (off + size) // 8)):
+                covered[b] = 1
+        missing = [b for b, v in enumerate(covered) if not v]
+        if missing:
+            uncovered.append("%s: %d byte(s) at %s" % (name, len(missing), missing[:3]))
+    check(not zero_width, "no trex member is zero-width (%s)" % zero_width[:3])
+    check(not uncovered, "every byte of a trex struct is covered (%s)" % uncovered[:3])
+
+    # ---- 7. an unknown element type must not be spelled as a one-byte array. `_BYTE[N][1]` is
+    #        an array of N one-byte arrays; the flat `_BYTE[N]` is the same bytes without the
+    #        needless inner extent, and a pointer to it is better spelled `void *`.
+    nested_blob = []
+    for name, entry in sorted(types.items()):
+        if not is_trex(entry):
+            continue
+        for mname, off, size, gap, printed in entry["members"]:
+            if re.fullmatch(r"_BYTE\[\d*\]\[\d+\](\s*\*)?", printed.strip()):
+                nested_blob.append("%s.%s %s" % (name, mname, printed))
+    check(not nested_blob, "no member is an array of one-byte arrays (%s)" % nested_blob[:3])
+
+    # ---- 8. every `tN` an installed member or an applied variable refers to is itself installed,
+    #        so nothing renders as an undefined type.
+    dangling = []
+    for name, entry in sorted(types.items()):
+        for mname, off, size, gap, printed in entry["members"]:
+            for tok in re.findall(r"\bt\d+\b", printed):
+                if tok not in types:
+                    dangling.append("%s.%s -> %s" % (name, mname, tok))
+    for printed in var_types:
+        for tok in re.findall(r"\bt\d+\b", printed):
+            if tok not in types:
+                dangling.append("variable -> %s" % tok)
+    check(not dangling, "no type reference dangles (%s)" % dangling[:3])
+
+    # ---- 9. a variable's type names an aggregate that is really in the library
+    #        Matched per token: the type `t28` must not count as the aggregate `t2`.
+    def tokens(text):
+        out = set()
+        tok = ""
+        for ch in text + " ":
+            if ch.isalnum() or ch == "_":
+                tok += ch
+            else:
+                if tok:
+                    out.add(tok)
+                tok = ""
+        return out
+
+    linked = [v for v in var_types if tokens(v) & set(types)]
     check(len(linked) > 0, "%d variable(s) typed by a trex aggregate" % len(linked))
 
     for line in written.splitlines():

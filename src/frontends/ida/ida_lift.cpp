@@ -1352,15 +1352,6 @@ std::string function_name_for(ea_t ea)
   return buf;
 }
 
-/// `00123456` - the address spelling used in external-variable names (matches the Ghidra .vars
-/// exporter, which writes 8 lowercase hex digits).
-std::string hex8(ea_t ea)
-{
-  char buf[32];
-  qsnprintf(buf, sizeof(buf), "%08llx", (unsigned long long)ea);
-  return buf;
-}
-
 std::string to_string_ea(ea_t ea)
 {
   char buf[32];
@@ -1379,6 +1370,43 @@ Endian endianness_for_ida()
 }
 
 } // namespace
+
+/// `00123456` - the address spelling used in external-variable names (matches the Ghidra .vars
+/// exporter, which writes 8 lowercase hex digits).
+static std::string hex8(ea_t ea)
+{
+  char buf[32];
+  qsnprintf(buf, sizeof(buf), "%08llx", (unsigned long long)ea);
+  return buf;
+}
+
+std::string variable_key(const VariableRow &row)
+{
+  return row.lvar_name + "@" + row.func_name + "@" + hex8(row.func_ea);
+}
+
+VariableKey split_variable_key(const std::string &key)
+{
+  VariableKey out;
+
+  // The function name may contain '@' (a C++-mangled name always does), so the split walks
+  // from the right: the trailing hex cannot contain a '@', so the LAST '@' separates the
+  // function name from the address. The variable name never contains a '@', so the FIRST '@'
+  // separates it from the function name.
+  const size_t at_ea = key.rfind('@');
+  if ( at_ea == std::string::npos || at_ea == 0 )
+    return out;
+  const size_t at_func = key.find('@');
+  if ( at_func == std::string::npos || at_func >= at_ea )
+    return out;
+
+  out.lvar = key.substr(0, at_func);
+  out.func = key.substr(at_func + 1, at_ea - at_func - 1);
+  out.ea_hex = key.substr(at_ea + 1);
+  out.ea = (ea_t)strtoull(out.ea_hex.c_str(), nullptr, 16);
+  out.valid = true;
+  return out;
+}
 
 //--------------------------------------------------------------------------
 // Public entry point
@@ -1594,7 +1622,7 @@ IdaLiftResult lift_microcode(const IdaLiftOptions &options)
     result.calls.insert(result.calls.end(), lf.interproc_sites.begin(), lf.interproc_sites.end());
     for ( VariableRow &row : lf.rows )
     {
-      std::string key = row.lvar_name + "@" + row.func_name + "@" + hex8(row.func_ea);
+      std::string key = variable_key(row);
       ExternalVariable ext(key);
       std::map<ExternalVariable, std::pair<size_t, std::vector<Variable>>>::iterator it
         = result.variables.varmap.find(ext);

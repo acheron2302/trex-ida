@@ -27,7 +27,7 @@ struct PlannedMember
 {
   std::string name;                 ///< field_<offset-in-decimal> / alt_<i> / gap_<name>
   std::size_t offset = 0;           ///< BYTES
-  std::size_t extent = 0;           ///< BYTES the member occupies, including its trailing hole
+  std::size_t extent = 0;           ///< BYTES the member itself occupies; a following gap covers its slot's remainder
   std::string type_spelling;        ///< as printed (for the window + the plan report)
   std::string ctype_name;           ///< name in `ctype_at`, or empty when none was stored
   bool is_gap = false;              ///< true => emit a TAFLD_GAP member

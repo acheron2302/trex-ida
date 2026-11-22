@@ -17,9 +17,12 @@
 #include <trex/type_rounding.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <cassert>
+#include <compare>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -349,6 +352,465 @@ void assert_is_primitive(const StructuralType &stype)
   TREX_CHECK(false, "Found non-primitive type");
 }
 
+// ---------------------------------------------------------------------------
+// Exact weighted type rounding (research/type-rounding-algorithms.md §4.4b).
+//
+// The capability model is the same one `CapabilityVec` uses, but flattened into one bit per
+// distinct capability key, so a cover is a set of bit masks and the search works on words.
+// ---------------------------------------------------------------------------
+
+/// The capability classes, in the order `CapabilityVec` enumerates them.
+enum BitKind : uint8_t
+{
+  KIND_POINTER = 0,
+  KIND_CODE = 1,
+  KIND_ZERO_COMPARABLE = 2,
+  KIND_OBSERVED_BOOLEAN = 3,
+  KIND_UPPER_BOUND_SIZE = 4,
+  KIND_COPY_SIZE = 5,
+  KIND_INTEGER_OP = 6,
+  KIND_BOOLEAN_OP = 7,
+  KIND_FLOAT_OP = 8,
+};
+
+/// One capability key of the bit-parallel model: the same nine classes as `CapabilityVec`.
+/// The two size-keyed classes (`KIND_UPPER_BOUND_SIZE`, `KIND_COPY_SIZE`) use `op = 0`.
+struct BitKey
+{
+  uint8_t kind = 0;
+  uint32_t op = 0;
+  size_t size = 0;
+  auto operator<=>(const BitKey &) const = default;
+};
+
+/// `true` iff `mask` has `bit` set.
+inline bool bit_test(const std::vector<uint64_t> &mask, size_t bit)
+{
+  return (mask[bit / 64] >> (bit % 64)) & 1u;
+}
+
+/// The number of set bits of `a & b`.
+inline size_t bit_and_popcount(const std::vector<uint64_t> &a, const std::vector<uint64_t> &b)
+{
+  size_t n = 0;
+  for (size_t i = 0; i < a.size() && i < b.size(); ++i) {
+    n += (size_t)std::popcount(a[i] & b[i]);
+  }
+  return n;
+}
+
+/// `true` iff `mask` has no bit set.
+inline bool bit_mask_empty(const std::vector<uint64_t> &mask)
+{
+  for (uint64_t v : mask) {
+    if (v != 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// The weighted cost of a capability mask: the sum of the weights of its set bits.
+uint64_t weighted_cost(const std::vector<uint64_t> &mask, const std::vector<uint64_t> &weights)
+{
+  uint64_t cost = 0;
+  for (size_t i = 0; i < mask.size(); ++i) {
+    uint64_t v = mask[i];
+    while (v) {
+      size_t b = (size_t)std::countr_zero(v);
+      v &= v - 1;
+      if (i * 64 + b < weights.size()) {
+        cost += weights[i * 64 + b];
+      }
+    }
+  }
+  return cost;
+}
+
+/// Flat capability masks plus the §4.4b exact search over them.
+class CapabilityBitTable
+{
+public:
+  using Mask = std::vector<uint64_t>;
+
+  CapabilityBitTable(const std::vector<CapabilityVec> &primitives,
+                     const TypeRoundingWeights &weights);
+
+  /// Writes `caps` into `out`. Returns false iff `caps` has a key no primitive provides; the
+  /// caller then falls back to the greedy, which is what the greedy does today in that case.
+  bool mask_of(const CapabilityVec &caps, Mask &out) const;
+
+  /// Exact lexicographic minimiser of (W(U(S)), |S|, sorted S) over covers of `target`.
+  /// Returns nullopt iff some target bit has no coverer (uncoverable target).
+  std::optional<std::vector<size_t>> solve(const Mask &target) const;
+
+private:
+  /// The state of one search.
+  struct SearchState
+  {
+    /// Which primitives are currently selected.
+    std::vector<uint8_t> selected;
+    /// The ascending indices of the target's set bits.
+    std::vector<size_t> target_bits;
+    /// The cost of the best cover found so far.
+    uint64_t best_cost = std::numeric_limits<uint64_t>::max();
+    /// The number of primitives of the best cover found so far.
+    size_t best_count = std::numeric_limits<size_t>::max();
+    /// The ascending indices of the best cover found so far.
+    std::vector<size_t> best_sel;
+    /// Set when the target turns out to be uncoverable.
+    bool unsolvable = false;
+  };
+
+  /// The depth-first branch and bound of §4.4b. `uni` is the union of the selected primitives'
+  /// capabilities, `uncovered` the target bits it does not cover yet.
+  void dfs(SearchState &state, Mask uni, Mask uncovered, size_t count) const;
+
+  /// The number of 64-bit words one mask occupies.
+  size_t words_ = 0;
+  /// The capability key of every bit.
+  std::map<BitKey, size_t> index_;
+  /// The weight of every bit, by capability class.
+  std::vector<uint64_t> weights_;
+  /// The capability mask of every primitive.
+  std::vector<Mask> primitive_masks_;
+  /// The primitives that cover each bit.
+  std::vector<std::vector<size_t>> coverers_;
+};
+
+/// The capability keys `caps` provides, in the canonical class order.
+std::vector<BitKey> capability_keys(const CapabilityVec &caps)
+{
+  std::vector<BitKey> keys;
+  if (caps.cap_is_pointer > 0) {
+    keys.push_back(BitKey{KIND_POINTER, 0, 0});
+  }
+  if (caps.cap_is_code > 0) {
+    keys.push_back(BitKey{KIND_CODE, 0, 0});
+  }
+  if (caps.cap_zero_comparable > 0) {
+    keys.push_back(BitKey{KIND_ZERO_COMPARABLE, 0, 0});
+  }
+  if (caps.cap_observed_boolean > 0) {
+    keys.push_back(BitKey{KIND_OBSERVED_BOOLEAN, 0, 0});
+  }
+  for (const auto &[k, v] : caps.cap_upper_bound_sizes) {
+    if (v > 0) {
+      keys.push_back(BitKey{KIND_UPPER_BOUND_SIZE, 0, k.first});
+    }
+  }
+  for (const auto &[k, v] : caps.cap_copy_sizes) {
+    if (v > 0) {
+      keys.push_back(BitKey{KIND_COPY_SIZE, 0, k});
+    }
+  }
+  for (const auto &[k, v] : caps.cap_integer_ops) {
+    if (v > 0) {
+      keys.push_back(BitKey{KIND_INTEGER_OP, (uint32_t)k.first, k.second});
+    }
+  }
+  for (const auto &[k, v] : caps.cap_boolean_ops) {
+    if (v > 0) {
+      keys.push_back(BitKey{KIND_BOOLEAN_OP, (uint32_t)k.first, k.second});
+    }
+  }
+  for (const auto &[k, v] : caps.cap_float_ops) {
+    if (v > 0) {
+      keys.push_back(BitKey{KIND_FLOAT_OP, (uint32_t)k.first, k.second});
+    }
+  }
+  return keys;
+}
+
+/// The weight of one capability key (§4.6a).
+uint64_t weight_of_key(const BitKey &key, const TypeRoundingWeights &weights)
+{
+  switch (key.kind) {
+  case KIND_POINTER:
+    return weights.is_pointer;
+  case KIND_CODE:
+    return weights.is_code;
+  case KIND_FLOAT_OP:
+    return weights.float_op;
+  case KIND_ZERO_COMPARABLE:
+  case KIND_OBSERVED_BOOLEAN:
+    return weights.weak_flag;
+  case KIND_INTEGER_OP: {
+    std::optional<bool> sign = is_signed_op((IntegerOp)key.op);
+    if (sign.has_value() && !*sign && config().prefer_signed_integers_when_rounding) {
+      return weights.unsigned_integer_op;
+    }
+    return weights.default_weight;
+  }
+  default:
+    return weights.default_weight;
+  }
+}
+
+CapabilityBitTable::CapabilityBitTable(const std::vector<CapabilityVec> &primitives,
+                                       const TypeRoundingWeights &weights)
+{
+  // Intern the capability keys in first-seen order: primitive by primitive, and inside a
+  // primitive the classes in the canonical order.
+  for (const CapabilityVec &caps : primitives) {
+    for (const BitKey &key : capability_keys(caps)) {
+      if (index_.find(key) != index_.end()) {
+        continue;
+      }
+      size_t bit = index_.size();
+      index_.emplace(key, bit);
+      weights_.push_back(weight_of_key(key, weights));
+    }
+  }
+  words_ = (index_.size() + 63) / 64;
+
+  // The capability mask of every primitive.
+  primitive_masks_.reserve(primitives.size());
+  for (const CapabilityVec &caps : primitives) {
+    Mask mask(words_, 0);
+    for (const BitKey &key : capability_keys(caps)) {
+      size_t bit = index_.find(key)->second;
+      mask[bit / 64] |= uint64_t{1} << (bit % 64);
+    }
+    primitive_masks_.push_back(std::move(mask));
+  }
+
+  // The primitives that cover each bit.
+  coverers_.resize(index_.size());
+  for (size_t q = 0; q < primitive_masks_.size(); ++q) {
+    for (size_t bit = 0; bit < index_.size(); ++bit) {
+      if (bit_test(primitive_masks_[q], bit)) {
+        coverers_[bit].push_back(q);
+      }
+    }
+  }
+}
+
+bool CapabilityBitTable::mask_of(const CapabilityVec &caps, Mask &out) const
+{
+  out.assign(words_, 0);
+  for (const BitKey &key : capability_keys(caps)) {
+    auto it = index_.find(key);
+    if (it == index_.end()) {
+      return false;
+    }
+    size_t bit = it->second;
+    out[bit / 64] |= uint64_t{1} << (bit % 64);
+  }
+  return true;
+}
+
+std::optional<std::vector<size_t>> CapabilityBitTable::solve(const Mask &target) const
+{
+  SearchState state;
+  state.selected.assign(primitive_masks_.size(), 0);
+  for (size_t bit = 0; bit < index_.size(); ++bit) {
+    if (bit_test(target, bit)) {
+      state.target_bits.push_back(bit);
+    }
+  }
+  if (state.target_bits.empty()) {
+    // The empty cover of the empty target.
+    return std::vector<size_t>{};
+  }
+  if (words_ == 0) {
+    return std::nullopt;
+  }
+
+  Mask uni(words_, 0);
+  Mask uncovered = target;
+  dfs(state, std::move(uni), std::move(uncovered), 0);
+  if (state.unsolvable || state.best_sel.empty()) {
+    return std::nullopt;
+  }
+  return state.best_sel;
+}
+
+void CapabilityBitTable::dfs(SearchState &state, Mask uni, Mask uncovered, size_t count) const
+{
+  // The forced closure: an uncovered target bit with a single remaining coverer forces that
+  // primitive into the cover.
+  std::vector<size_t> forced;
+  for (;;) {
+    size_t forced_bit = (size_t)-1;
+    size_t forced_prim = (size_t)-1;
+    bool dead = false;
+    for (size_t bit : state.target_bits) {
+      if (!bit_test(uncovered, bit)) {
+        continue;
+      }
+      size_t avail = 0;
+      size_t only = (size_t)-1;
+      for (size_t q : coverers_[bit]) {
+        if (!state.selected[q]) {
+          ++avail;
+          only = q;
+        }
+      }
+      if (avail == 0) {
+        // No primitive covers this target bit: the target is uncoverable.
+        dead = true;
+        break;
+      }
+      if (avail == 1 && forced_bit == (size_t)-1) {
+        forced_bit = bit;
+        forced_prim = only;
+      }
+    }
+    if (dead) {
+      state.unsolvable = true;
+      break;
+    }
+    if (forced_bit == (size_t)-1) {
+      break;
+    }
+    state.selected[forced_prim] = 1;
+    forced.push_back(forced_prim);
+    for (size_t w = 0; w < uni.size(); ++w) {
+      uni[w] |= primitive_masks_[forced_prim][w];
+    }
+    for (size_t w = 0; w < uncovered.size(); ++w) {
+      uncovered[w] &= ~primitive_masks_[forced_prim][w];
+    }
+    ++count;
+  }
+  if (state.unsolvable) {
+    for (size_t q : forced) {
+      state.selected[q] = 0;
+    }
+    return;
+  }
+
+  if (bit_mask_empty(uncovered)) {
+    // A complete cover. Burn the redundant primitives out of it: dropping a primitive whose
+    // capabilities are all provided by the others never changes the union, and only ever makes
+    // the cover cheaper.
+    std::vector<uint8_t> sel = state.selected;
+    bool changed = true;
+    while (changed) {
+      changed = false;
+      for (size_t q = 0; q < sel.size(); ++q) {
+        if (!sel[q]) {
+          continue;
+        }
+        bool redundant = true;
+        for (size_t bit = 0; bit < index_.size() && redundant; ++bit) {
+          if (!bit_test(primitive_masks_[q], bit)) {
+            continue;
+          }
+          bool other = false;
+          for (size_t r : coverers_[bit]) {
+            if (r != q && sel[r]) {
+              other = true;
+              break;
+            }
+          }
+          if (!other) {
+            redundant = false;
+          }
+        }
+        if (redundant) {
+          sel[q] = 0;
+          changed = true;
+        }
+      }
+    }
+    std::vector<size_t> cand;
+    cand.reserve(count);
+    for (size_t q = 0; q < sel.size(); ++q) {
+      if (sel[q]) {
+        cand.push_back(q);
+      }
+    }
+    uint64_t cost = weighted_cost(uni, weights_);
+    bool better = cost < state.best_cost
+                  || (cost == state.best_cost
+                      && (cand.size() < state.best_count
+                          || (cand.size() == state.best_count && cand < state.best_sel)));
+    if (better) {
+      state.best_cost = cost;
+      state.best_count = cand.size();
+      state.best_sel = std::move(cand);
+    }
+    for (size_t q : forced) {
+      state.selected[q] = 0;
+    }
+    return;
+  }
+
+  // The admissible bound of §4.4b: every uncovered target bit has to be covered, and the
+  // capabilities of the selected primitives are already paid for.
+  if (state.best_cost != std::numeric_limits<uint64_t>::max()) {
+    uint64_t bound = weighted_cost(uni, weights_);
+    for (size_t bit : state.target_bits) {
+      if (bit_test(uncovered, bit)) {
+        bound += weights_[bit];
+      }
+    }
+    if (bound > state.best_cost) {
+      for (size_t q : forced) {
+        state.selected[q] = 0;
+      }
+      return;
+    }
+  }
+
+  // Branch on the most constrained uncovered target bit.
+  size_t branch_bit = (size_t)-1;
+  size_t fewest = (size_t)-1;
+  for (size_t bit : state.target_bits) {
+    if (!bit_test(uncovered, bit)) {
+      continue;
+    }
+    size_t avail = 0;
+    for (size_t q : coverers_[bit]) {
+      if (!state.selected[q]) {
+        ++avail;
+      }
+    }
+    if (avail < fewest) {
+      fewest = avail;
+      branch_bit = bit;
+    }
+  }
+
+  // Try the coverers of that bit, the ones that cover most of what is left first.
+  std::vector<size_t> cands;
+  for (size_t q : coverers_[branch_bit]) {
+    if (!state.selected[q]) {
+      cands.push_back(q);
+    }
+  }
+  std::stable_sort(cands.begin(), cands.end(), [&](size_t a, size_t b) {
+    size_t ga = bit_and_popcount(primitive_masks_[a], uncovered);
+    size_t gb = bit_and_popcount(primitive_masks_[b], uncovered);
+    if (ga != gb) {
+      return ga > gb;
+    }
+    return a < b;
+  });
+
+  for (size_t q : cands) {
+    state.selected[q] = 1;
+    Mask nu = uni;
+    for (size_t w = 0; w < nu.size(); ++w) {
+      nu[w] |= primitive_masks_[q][w];
+    }
+    Mask nuu = uncovered;
+    for (size_t w = 0; w < nuu.size(); ++w) {
+      nuu[w] &= ~primitive_masks_[q][w];
+    }
+    dfs(state, std::move(nu), std::move(nuu), count + 1);
+    state.selected[q] = 0;
+    if (state.unsolvable) {
+      break;
+    }
+  }
+  for (size_t q : forced) {
+    state.selected[q] = 0;
+  }
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -384,6 +846,15 @@ round_up_impl(const Container<StructuralType> &stypes,
   CapabilityVec initial_vec = matrix_a[0];
   for (size_t i = 1; i < matrix_a.size(); ++i) {
     initial_vec = initial_vec.add(matrix_a[i]);
+  }
+
+  // The exact search runs over the same capability model as the greedy, but bit-parallel. The
+  // table is built once per call, not once per type.
+  const bool exact_mode =
+      config().type_rounding_algorithm == TypeRoundingAlgorithm::ExactWeightedPrecision;
+  std::optional<CapabilityBitTable> bit_table;
+  if (exact_mode) {
+    bit_table.emplace(matrix_a, config().type_rounding_weights);
   }
 
   IndexMap<std::pair<StructuralType, unordered::UnorderedSet<RoundedIdx>>> ret;
@@ -436,6 +907,34 @@ round_up_impl(const Container<StructuralType> &stypes,
     }
 
     log::trace("Rounding", {{"stype_idx", (uint64_t)idx.idx}});
+
+    if (bit_table.has_value()) {
+      CapabilityBitTable::Mask target;
+      std::optional<std::vector<size_t>> exact_sel;
+      if (bit_table->mask_of(capvec, target)) {
+        exact_sel = bit_table->solve(target);
+      }
+      if (exact_sel.has_value()) {
+        CapabilityVec exact_vec;
+        for (size_t i = 0; i < exact_sel->size(); ++i) {
+          exact_vec = (i == 0) ? matrix_a[(*exact_sel)[i]]
+                               : exact_vec.add(matrix_a[(*exact_sel)[i]]);
+        }
+        if (!(exact_vec.cap_is_pointer > 0 && !stype.pointer_to.has_value())) {
+          for (size_t i : *exact_sel) {
+            ret.get_mut(idx)->second.insert(
+                RoundedIdx::primitive(i, allowed_primitives_names[i]));
+          }
+          exact_vec.normalize().apply_to_structural_type(ret.get_mut(idx)->first);
+          continue;
+        }
+        log::debug("Exact rounding selected a pointer for a non-pointer type; using greedy",
+                   {{"stype_idx", (uint64_t)idx.idx}});
+      } else {
+        log::debug("Exact rounding has no cover for this type; using greedy",
+                   {{"stype_idx", (uint64_t)idx.idx}});
+      }
+    }
 
     for (auto it = expensiveness_sort.rbegin(); it != expensiveness_sort.rend(); ++it) {
       size_t i = *it;
@@ -499,6 +998,24 @@ void round_up_to_c_types(Container<StructuralType> &stypes)
     auto &pair = entry.second;
     StructuralType &stype = pair.first;
     auto &hm = pair.second;
+
+    // The rewrites below replace `stype` with a bare primitive's structural type. A primitive
+    // carries capabilities only, so everything that makes a type an *identity* — what it points
+    // at, the fields that live in it, that it is an array, that it came from an IL constant — is
+    // dropped with it. Keep those and re-attach them afterwards: an aggregate whose capabilities
+    // happen to be satisfied by one primitive is still an aggregate.
+    //
+    // Both rewrites need a rounded set of at most two primitives; outside that they cannot fire.
+    const bool may_rewrite =
+        hm.len() <= 2
+        && (config().round_up_undefined_n_to_integer
+            || config().collapse_union_of_signed_and_unsigned_ints);
+    const std::optional<Index> orig_pointer_to = stype.pointer_to;
+    const bool orig_observed_array = stype.observed_array;
+    const bool orig_il_constant = stype.is_type_for_il_constant_variable;
+    const std::map<uint64_t, Index> orig_colocated =
+        may_rewrite ? stype.colocated_struct_fields : std::map<uint64_t, Index>();
+
     if (config().round_up_undefined_n_to_integer) {
       auto undefineds_map_name = c_types::undefineds_to_integers_map();
       if (hm.len() == 1) {
@@ -545,6 +1062,17 @@ void round_up_to_c_types(Container<StructuralType> &stypes)
         }
       }
     }
+
+    // Re-attach the identity the primitive replacement above could not carry. When no rewrite
+    // fired `stype` is still the rounded original, so the scalars are already equal and the map
+    // was not copied.
+    stype.pointer_to = orig_pointer_to;
+    if (may_rewrite) {
+      stype.colocated_struct_fields = orig_colocated;
+    }
+    stype.observed_array = stype.observed_array || orig_observed_array;
+    stype.is_type_for_il_constant_variable =
+        stype.is_type_for_il_constant_variable || orig_il_constant;
 
     stypes.get_mut(idx) = std::move(stype);
   }

@@ -564,16 +564,12 @@ trex::ui::WindowModel build_window_model(const LastRun &run)
     trex::ui::VarUse vu;
     vu.type_name = pv.spelling;
 
-    const std::string &var_name = pv.name;
-    size_t at1 = var_name.find('@');
-    if ( at1 == std::string::npos )
+    const trex::ida::VariableKey key = trex::ida::split_variable_key(pv.name);
+    if ( !key.valid )
       continue;
-    size_t at2 = var_name.find('@', at1 + 1);
-    if ( at2 == std::string::npos )
-      continue;
-    vu.lvar = var_name.substr(0, at1);
-    vu.func = var_name.substr(at1 + 1, at2 - at1 - 1);
-    vu.ea_hex = var_name.substr(at2 + 1);
+    vu.lvar = key.lvar;
+    vu.func = key.func;
+    vu.ea_hex = key.ea_hex;
     m.uses.push_back(std::move(vu));
   }
   return m;
@@ -617,7 +613,7 @@ std::string build_report_tsv(const std::vector<trex::ida::VariableRow> &rows,
 
   for ( const trex::ida::VariableRow &row : rows )
   {
-    std::string key = row.lvar_name + "@" + row.func_name + "@" + hex8(row.func_ea);
+    std::string key = trex::ida::variable_key(row);
     std::string inferred = "-";
     if ( types.has_value() )
     {
@@ -913,12 +909,13 @@ void run_apply()
 
   const trexida::ida_types::EmitStats emitted
     = trexida::ida_types::emit_local_types(get_idati(), plan);
-  msg("[trexida] local types: %d created, %d failed, %d gap member(s), %d member(s) dropped "
-      "(unknown extent)\n",
+  msg("[trexida] local types: %d created, %d failed, %d gap member(s), %d marker(s) dropped "
+      "(offset already covered), %d gap(s) installed without the gap flag\n",
       (int)emitted.created_types,
       (int)emitted.failed_types,
       (int)emitted.gap_members,
-      (int)emitted.dropped_members + (int)emitted.normalized_alternatives);
+      (int)emitted.dropped_members,
+      (int)emitted.normalized_alternatives);
   for ( const std::string &f : emitted.failures )
     msg("[trexida] type problem: %s\n", f.c_str());
 
@@ -958,26 +955,19 @@ void run_apply()
       continue;
     }
 
-    // `<lvar>@<func>@<entry-hex>` (the same shape the .vars frontend produces).
-    size_t at1 = var_name.find('@');
-    if ( at1 == std::string::npos )
-    {
-      ++skipped;
-      ++malformed_name;
-      continue;
-    }
-    size_t at2 = var_name.find('@', at1 + 1);
-    if ( at2 == std::string::npos )
+    // `<lvar>@<func>@<entry-hex>` (the same shape the .vars frontend produces). The function
+    // name may itself contain '@' (a C++-mangled name always does), so the key is split from
+    // the right - see `split_variable_key`.
+    const trex::ida::VariableKey key = trex::ida::split_variable_key(var_name);
+    if ( !key.valid )
     {
       ++skipped;
       ++malformed_name;
       continue;
     }
 
-    const std::string lvar_name = var_name.substr(0, at1);
-    const std::string entry_hex = var_name.substr(at2 + 1);
-
-    ea_t func_ea = (ea_t)strtoull(entry_hex.c_str(), nullptr, 16);
+    const std::string &lvar_name = key.lvar;
+    ea_t func_ea = key.ea;
     func_t *pfn = get_func(func_ea);
     if ( pfn == nullptr )
     {
