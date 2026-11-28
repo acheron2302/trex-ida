@@ -40,6 +40,11 @@ struct InferenceConfig
   bool unify_types_on_carry_or_borrow_ops = true;
   bool direct_join_pointees_rather_than_clone_and_join = true;
   bool direct_join_struct_fields_rather_than_clone_and_join = true;
+  /// Merge `colocated_struct_fields` by field offset instead of the upstream positional merge.
+  /// The upstream merge discards both field maps when two partial layouts have different offset
+  /// sequences; the offset-keyed merge keeps disjoint fields and only joins fields that share an
+  /// offset. Off by default so the differential gate keeps the byte-exact upstream behaviour.
+  bool join_colocated_struct_fields_by_offset = false;
   bool enable_colocation_analysis = true;
   bool allow_aggregate_analysis_to_set_upper_bound_size = false;
   bool enable_type_rounding = true;

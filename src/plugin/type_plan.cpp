@@ -335,12 +335,10 @@ private:
           ++dropped_;
           continue;
         }
-        // `N` is authoritative, except that it can describe the whole aggregate rather than this
-        // slot: when the aggregate's own type is `padding[N]` it is the head, and the real fields
-        // sit inside it. Never let a gap cover a sibling.
-        const std::size_t fitted = ( slot_extent != 0 && gap_extent > slot_extent )
-                                     ? slot_extent
-                                     : gap_extent;
+        // The gap covers the slot it occupies: a `padding[N]` that is smaller than the slot would
+        // leave a hole in the aggregate. It never covers a sibling, though: the slot is bounded by
+        // the next member.
+        const std::size_t fitted = slot_extent != 0 ? slot_extent : gap_extent;
         agg.members.push_back(gap_member(spelling, offset, fitted));
         continue;
       }
@@ -348,8 +346,12 @@ private:
       {
         // `T[]*` is still a pointer, so its width is the pointer width even when the slot extent
         // came out unknown (the last member of an aggregate whose total size is unknown). A
-        // zero-width gap would drop the field from the layout altogether.
-        agg.members.push_back(gap_member(spelling, offset, extent != 0 ? extent : pointer_size_));
+        // zero-width gap would drop the field from the layout altogether. The gap covers the
+        // slot it occupies, so no byte of the aggregate is left implicit.
+        const std::size_t width = slot_extent != 0
+                                    ? slot_extent
+                                    : (extent != 0 ? extent : pointer_size_);
+        agg.members.push_back(gap_member(spelling, offset, width));
         continue;
       }
 
@@ -457,17 +459,24 @@ private:
       for ( std::size_t i = 0; i < kept.size(); ++i )
       {
         const PlannedMember &m = kept[i];
-        filled.push_back(m);
-
         const std::size_t next =
           (i + 1 < kept.size()) ? kept[i + 1].offset : (agg.size_known ? agg.size : m.offset);
-        const std::size_t own_end = m.offset + (m.is_gap || m.is_flexible_array
-                                                   ? m.extent
-                                                   : spelling_size(m.type_spelling, known_sizes_,
-                                                                   pointer_size_)
-                                                       .value_or(m.extent));
+
+        // A gap stands for the bytes it covers, so it spans the slot it occupies: a gap that is
+        // narrower than its slot would leave a hole in the aggregate.
+        PlannedMember member = m;
+        if ( member.is_gap && next > member.offset )
+          member.extent = next - member.offset;
+        filled.push_back(member);
+
+        const std::size_t own_end = member.offset + (member.is_gap || member.is_flexible_array
+                                                        ? member.extent
+                                                        : spelling_size(member.type_spelling,
+                                                                        known_sizes_,
+                                                                        pointer_size_)
+                                                            .value_or(member.extent));
         if ( next > own_end )
-          filled.push_back(gap_member(m.type_spelling, own_end, next - own_end));
+          filled.push_back(gap_member(member.type_spelling, own_end, next - own_end));
       }
 
       // A total smaller than one of its own members is not trustworthy: the member's type is what
@@ -515,9 +524,13 @@ private:
     for ( const PlannedMember &m : alternatives )
       if ( !m.is_gap )
         max_representable = std::max(max_representable, m.extent);
+    // The union is as wide as its widest alternative. A gap alternative stands for the whole
+    // union, so it has to span it.
+    const std::size_t union_size = std::max(max_representable, agg.size_known ? agg.size : 0);
 
     std::vector<PlannedMember> kept;
     kept.reserve(alternatives.size());
+    std::vector<PlannedMember> gaps;
     for ( PlannedMember &m : alternatives )
     {
       if ( !m.is_gap )
@@ -526,7 +539,9 @@ private:
         continue;
       }
       if ( m.extent == 0 ) // not a `padding[N]`: the gap spans the whole union
-        m.extent = std::max(max_representable, agg.size_known ? agg.size : 0);
+        m.extent = union_size;
+      else // a `padding[N]` alternative: the gap still has to cover the whole union
+        m.extent = std::max(m.extent, union_size);
       if ( m.extent == 0 )
       {
         ++dropped_;
@@ -534,19 +549,12 @@ private:
       }
       m.name = "gap_" + m.name;
       ++gap_members_;
-      kept.push_back(std::move(m));
+      gaps.push_back(std::move(m));
     }
+    // The gap alternative goes last: it is sized to the union it stands for, and the union's width
+    // is only known once its other alternatives are in place.
+    kept.insert(kept.end(), gaps.begin(), gaps.end());
     agg.members = std::move(kept);
-
-    // A union is exactly as wide as its widest alternative. `aggregate_size` cannot supply that:
-    // it walks `colocated_struct_fields`, which is keyed by offset, so for a union — where every
-    // alternative sits at 0 — only one alternative survives the map and the "size" comes back as
-    // that one's. Take the widest alternative instead.
-    if ( max_representable != 0 || agg.size_known )
-    {
-      agg.size = std::max(max_representable, agg.size_known ? agg.size : 0);
-      agg.size_known = true;
-    }
   }
 
   Unrepresentable classify(const std::string &spelling, const std::string &self) const

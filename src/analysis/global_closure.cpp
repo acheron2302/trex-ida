@@ -199,6 +199,24 @@ bool join_layout_aware_impl(StructuralTypes& types,
   std::map<uint64_t, Index> fields = after_a.colocated_struct_fields;
   for ( const std::pair<const uint64_t, Index>& entry : after_b.colocated_struct_fields )
     fields.emplace(entry.first, entry.second);
+
+  // A self-referential pointer with no fields (`void*`-like, including the 8-byte `memmove`
+  // attractor) carries no layout information. Joining it into a precise partial aggregate only
+  // merges unrelated call sites and produces the huge over-unified types the benchmark reports,
+  // so keep the precise side separate.
+  auto is_generic_self_pointer = [&](const StructuralType& type, Index index)
+  {
+    // A self-pointer with no fields is a `void*`-like value. A self-pointer with colocated
+    // fields is a genuine recursive aggregate whose first member points at itself.
+    return type.pointer_to.has_value() && type.colocated_struct_fields.empty()
+        && types.types.index_eq(*type.pointer_to, index);
+  };
+  if ( is_generic_self_pointer(after_a, ca) != is_generic_self_pointer(after_b, cb) )
+  {
+    note_reject(stats);
+    return false;
+  }
+
   std::vector<std::pair<uint64_t, Index>> sorted(fields.begin(), fields.end());
   for ( size_t i = 0; i + 1 < sorted.size(); ++i )
   {
@@ -227,6 +245,12 @@ bool join_layout_aware_impl(StructuralTypes& types,
   }
 
   types.types.join(ca, cb);
+  // The upstream join takes the *minimum* of the two upper bounds. For an aggregate head that
+  // is wrong: the head of the larger observation is the larger object, and taking the minimum
+  // shrinks a `std::map` (16 bytes) to the size of the generic pointer it was merged with.
+  if ( after_a.upper_bound_size.has_value() && after_b.upper_bound_size.has_value() )
+    types.types.get_mut(ca).upper_bound_size =
+      std::max(*after_a.upper_bound_size, *after_b.upper_bound_size);
   if ( !types.types.index_eq(ca, cb) )
   {
     note_reject(stats);
@@ -530,6 +554,22 @@ void run_global_closure(StructuralTypes& types,
     for ( size_t i = 1; i < indices.size(); ++i )
     {
       target = canonicalize(types, target);
+      // A class that links values of clearly different sizes is a sign that the graph connected
+      // unrelated objects (a memory helper, an allocator). Merging them would over-unify, so the
+      // merge is rejected when both sizes are known and differ.
+      const StructuralType *target_type = types.get_type_from_index(target);
+      const StructuralType *other_type = types.get_type_from_index(indices[i]);
+      if ( target_type != nullptr && other_type != nullptr )
+      {
+        const std::optional<size_t> target_size = target_type->observed_size();
+        const std::optional<size_t> other_size = other_type->observed_size();
+        if ( target_size.has_value() && other_size.has_value()
+             && *target_size != *other_size )
+        {
+          ++stats.rejected;
+          continue;
+        }
+      }
       if ( !join_layout_aware(types, target, indices[i], &stats) )
         continue;
     }

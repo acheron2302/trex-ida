@@ -753,6 +753,9 @@ void export_run(const LastRun &run)
 void run_inference(const std::vector<func_t *> &functions)
 {
   configure_rounding_from_env();
+  // Partial STL layouts must survive whole-type joins; the core keeps the upstream positional
+  // merge as its default so the differential gate stays byte-exact.
+  trex::config().join_colocated_struct_fields_by_offset = true;
 
   if ( functions.empty() )
   {
@@ -883,13 +886,16 @@ void run_inference(const std::vector<func_t *> &functions)
   {
     if ( ip_ran )
       msg("[trexida] inter-procedural: %d call site(s), %d argument binding(s), %d return "
-          "binding(s), %d cross-site join(s) (%d unresolved callee, %d value(s) without a type)\n",
+          "binding(s), %d cross-site join(s) (%d unresolved callee, %d value(s) without a type, "
+          "%d/%d field rebase(s))\n",
           (int)ip_stats.sites,
           (int)ip_stats.param_binds,
           (int)ip_stats.result_binds,
           (int)ip_stats.site_groups,
           (int)ip_stats.unresolved,
-          (int)ip_stats.missing_values);
+          (int)ip_stats.missing_values,
+          (int)ip_stats.rebase_binds,
+          (int)ip_stats.rebase_attempts);
     else
       msg("[trexida] inter-procedural pass aborted (join invariant); types are per-function\n");
   }

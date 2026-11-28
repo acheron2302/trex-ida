@@ -593,6 +593,32 @@ std::optional<StructuralType> StructuralType::join(StructuralType other,
     {
       colocated_struct_fields = std::move(op_colocated_struct_fields);
     }
+    else if ( trex::config().join_colocated_struct_fields_by_offset )
+    {
+      // Layout-preserving merge: keep disjoint offsets from both sides and join only the fields
+      // that actually share an offset. The upstream positional merge below instead drops both
+      // maps on the first offset mismatch, which is what erases partial STL layouts during
+      // inter-procedural propagation.
+      std::map<uint64_t, Index> merged = std::move(colocated_struct_fields);
+      for ( const std::pair<const uint64_t, Index> &other : op_colocated_struct_fields )
+      {
+        const auto existing = merged.find(other.first);
+        if ( existing == merged.end() )
+        {
+          merged.emplace(other.first, other.second);
+          continue;
+        }
+        bool clone_and_join = dynamic_variable::if_var_set(
+            FORCE_CLONE_AND_JOIN_INSTEAD_OF_DIRECT_SCHEDULE,
+            [&] { return true; },
+            [&] { return !trex::config().direct_join_struct_fields_rather_than_clone_and_join; });
+        if ( clone_and_join )
+          existing->second = delayed_joiner.schedule_clone_and_join(existing->second, other.second);
+        else
+          delayed_joiner.schedule(existing->second, other.second);
+      }
+      colocated_struct_fields = std::move(merged);
+    }
     else
     {
       log::debug("Both non-empty struct fields when joining.",

@@ -10,6 +10,7 @@
 #include "ida_types.hpp"
 
 // C++/STL FIRST (mirror plugin.cpp): the IDA SDK shadows C library names the STL headers use.
+#include <algorithm>
 #include <cstddef>
 #include <cstdlib>
 #include <map>
@@ -347,14 +348,72 @@ EmitStats emit_local_types(til_t *til, const TypePlan &plan)
     if ( !agg.is_union )
       tif.set_fixed_struct(true);
 
-    for ( const PlannedMember &m : agg.members )
+    // The members as they are actually installed: (offset, size). The coverage of the aggregate is
+    // checked against these, not against the plan: a member's type can be narrower than the plan
+    // assumed (a union's planned size and its installed size differ), and the difference has to
+    // become an explicit gap rather than an implicit hole.
+    std::vector<std::pair<std::size_t, std::size_t>> installed;
+
+    for ( std::size_t mi = 0; mi < agg.members.size(); ++mi )
     {
+      const PlannedMember &m = agg.members[mi];
+      // The slot a member occupies runs up to the next member (or to the aggregate's size).
+      std::size_t slot_end = m.offset + m.extent;
+      if ( mi + 1 < agg.members.size() && agg.members[mi + 1].offset > m.offset )
+        slot_end = agg.members[mi + 1].offset;
+      else if ( agg.size_known && agg.size > m.offset )
+        slot_end = agg.size;
+      // IDA treats a zero-bit member as a malformed layout; the member also carries no byte, so
+      // dropping it cannot uncover any part of the aggregate.
+      if ( m.extent == 0 )
+      {
+        ++stats.dropped_members;
+        continue;
+      }
+      // A union's gap alternative stands for the whole union, whose width is only known once the
+      // other alternatives are in place: size it to the union itself.
+      if ( agg.is_union && m.is_gap )
+      {
+        const std::size_t union_width = (std::size_t)tif.get_size();
+        PlannedMember gap = m;
+        gap.extent = union_width > 0 ? union_width : m.extent;
+        tinfo_t blob;
+        if ( byte_array(gap.extent, &blob)
+             && add_member(tif, gap, &blob, &stats.normalized_alternatives) == TERR_OK )
+        {
+          ++stats.gap_members;
+          installed.emplace_back(gap.offset, gap.extent);
+          continue;
+        }
+      }
+      // Install a member, or - when the kernel refuses it - an opaque gap over the same slot, so
+      // that no byte of the aggregate is left implicit.
+      auto install_gap = [&](std::size_t extent) -> bool
+      {
+        if ( extent == 0 )
+          return false;
+        PlannedMember gap = m;
+        gap.name = "gap_" + m.name;
+        gap.is_gap = true;
+        gap.is_flexible_array = false;
+        gap.extent = extent;
+        tinfo_t blob;
+        if ( !byte_array(gap.extent, &blob) )
+          return false;
+        return add_member(tif, gap, &blob, &stats.normalized_alternatives) == TERR_OK;
+      };
       tinfo_t member_type;
       if ( !build_member_type(til, plan, m, &member_type) || member_type.empty() )
       {
         ++stats.dropped_members;
         stats.failures.push_back(agg.name + "." + m.name + ": no type for `"
                                  + m.type_spelling + "`");
+        if ( install_gap(slot_end - m.offset) )
+        {
+          ++stats.gap_members;
+          installed.emplace_back(m.offset, slot_end - m.offset);
+          continue;
+        }
         continue;
       }
       const tinfo_code_t add_rc =
@@ -365,19 +424,11 @@ EmitStats emit_local_types(til_t *til, const TypePlan &plan)
         // (`TERR_NESTED`): a struct that reaches itself through by-value members has no finite C
         // layout. Keep the bytes in place as an opaque gap rather than leaving a hole, which is
         // also what a direct self-reference already becomes in the plan.
-        if ( !m.is_gap && m.extent != 0 )
+        if ( !m.is_gap && install_gap(slot_end - m.offset) )
         {
-          PlannedMember gap = m;
-          gap.name = "gap_" + m.name;
-          gap.is_gap = true;
-          gap.is_flexible_array = false;
-          tinfo_t blob;
-          if ( byte_array(gap.extent, &blob)
-               && add_member(tif, gap, &blob, &stats.normalized_alternatives) == TERR_OK )
-          {
-            ++stats.gap_members;
-            continue;
-          }
+          ++stats.gap_members;
+          installed.emplace_back(m.offset, slot_end - m.offset);
+          continue;
         }
         ++stats.dropped_members;
         stats.failures.push_back(agg.name + "." + m.name + " (off " + std::to_string(m.offset)
@@ -387,6 +438,47 @@ EmitStats emit_local_types(til_t *til, const TypePlan &plan)
       }
       if ( m.is_gap )
         ++stats.gap_members;
+      installed.emplace_back(m.offset, (std::size_t)member_type.get_size());
+    }
+
+    // Every byte of the aggregate has to belong to a member. The plan's sizes are not always the
+    // sizes the members end up with (a union's planned size and its installed size differ), so
+    // the coverage is checked against what was installed and the holes become explicit gaps.
+    if ( !agg.is_union )
+    {
+      std::sort(installed.begin(), installed.end());
+      std::size_t cursor = 0;
+      std::size_t end = agg.size_known ? agg.size : 0;
+      for ( const std::pair<std::size_t, std::size_t> &member : installed )
+      {
+        if ( member.first > cursor )
+        {
+          PlannedMember gap;
+          gap.name = "gap_field_" + std::to_string(cursor);
+          gap.type_spelling = "void";
+          gap.offset = cursor;
+          gap.extent = member.first - cursor;
+          gap.is_gap = true;
+          tinfo_t blob;
+          if ( byte_array(gap.extent, &blob)
+               && add_member(tif, gap, &blob, &stats.normalized_alternatives) == TERR_OK )
+            ++stats.gap_members;
+        }
+        cursor = std::max(cursor, member.first + member.second);
+      }
+      if ( end > cursor )
+      {
+        PlannedMember gap;
+        gap.name = "gap_field_" + std::to_string(cursor);
+        gap.type_spelling = "void";
+        gap.offset = cursor;
+        gap.extent = end - cursor;
+        gap.is_gap = true;
+        tinfo_t blob;
+        if ( byte_array(gap.extent, &blob)
+             && add_member(tif, gap, &blob, &stats.normalized_alternatives) == TERR_OK )
+          ++stats.gap_members;
+      }
     }
 
     // 4. Recalculate the field alignments from the members that are now there (an anonymous type,

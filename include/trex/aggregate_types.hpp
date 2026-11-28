@@ -77,6 +77,19 @@ struct AggrType
     return a;
   }
 
+  /// The extent of the aggregate in bytes: the sum of its member sizes for a struct (padding
+  /// included), the element size for an array. This is the size of the object the base pointer
+  /// points at, and it is what sizes a member of a larger aggregate.
+  size_t total_size() const
+  {
+    if (kind == Kind::Array)
+      return member_size;
+    size_t total = 0;
+    for (const std::pair<size_t, Padding> &member : member_sizes)
+      total += member.first;
+    return total;
+  }
+
   friend bool operator==(const AggrType &a, const AggrType &b)
   {
     if (a.kind != b.kind)

@@ -51,6 +51,10 @@ struct CallSite
   std::optional<size_t> callee_func;
   /// Caller-side value per argument index; `nullopt` when the argument is not a simple location.
   std::vector<std::optional<trex::Variable>> args;
+  /// The constant added to `args[i]` when the argument is a scattered operand - the value
+  /// `register + offset` that a `p->field` address is. The offset is the field's offset inside
+  /// the object the register points at.
+  std::vector<std::optional<uint64_t>> arg_offsets;
   /// Arguments passed *by address* (`&local`): same indexing as `args`, holding the addressed
   /// variable. The callee's parameter is a pointer whose pointee is that variable, so the
   /// constraint is a dereference, not a plain join.
@@ -82,6 +86,8 @@ struct Stats
   size_t site_groups = 0;    ///< joins between values of different sites of the same callee
   size_t unresolved = 0;     ///< sites skipped: no callee identity (unresolved indirect call)
   size_t missing_values = 0; ///< values skipped: no IL variable, no SSA variable, or no type yet
+  size_t rebase_attempts = 0; ///< `p + offset` arguments examined
+  size_t rebase_binds = 0;    ///< helper layouts attached to the caller's parent aggregate
 };
 
 /// Join the types of all variables linked by call edges in `types`. When `layout_aware` is true

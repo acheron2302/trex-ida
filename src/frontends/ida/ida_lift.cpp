@@ -1286,6 +1286,7 @@ void Lifter::record_call_site(const minsn_t &ins, ea_t direct_target)
 
   site.args.reserve((size_t)ci.args.size());
   site.arg_pointees.reserve((size_t)ci.args.size());
+  site.arg_offsets.reserve((size_t)ci.args.size());
   for ( const mcallarg_t &a : ci.args )
   {
     // lvar / register / stack slot argument; `&local` (mop_a) is recorded as the addressed
@@ -1294,11 +1295,67 @@ void Lifter::record_call_site(const minsn_t &ins, ea_t direct_target)
     {
       site.args.push_back(std::nullopt);
       site.arg_pointees.push_back(dest_varnode(*a.a));
+      site.arg_offsets.push_back(std::nullopt);
+    }
+    else if ( a.t == mop_d && a.d != nullptr && a.d->l.t == mop_l
+              && a.d->l.l != nullptr && a.d->r.t == mop_n && a.d->r.nnn != nullptr )
+    {
+      // The argument is `base + constant`, computed for the call: the address of `p->field`. The
+      // base is the register the object lives in, the constant is the field's offset inside it.
+      const lvar_t &lvar = a.d->l.l->var();
+      const int size = a.size > 0 ? a.size : 8;
+      if ( lvar.is_reg_var() )
+      {
+        const int preg = mreg2reg(lvar.get_reg1(), size);
+        const int64_t offset = (int64_t)a.d->r.nnn->value;
+        site.args.push_back(Variable::varnode(SPACE_REGISTER, (size_t)preg, (size_t)size));
+        site.arg_pointees.push_back(std::nullopt);
+        site.arg_offsets.push_back((uint64_t)offset);
+      }
+      else
+      {
+        site.args.push_back(dest_varnode(a));
+        site.arg_pointees.push_back(std::nullopt);
+        site.arg_offsets.push_back(std::nullopt);
+      }
+    }
+    else if ( a.t == mop_d && a.d != nullptr )
+    {
+      // The argument is the result of an earlier instruction: the value lives in that
+      // instruction's destination.
+      site.args.push_back(dest_varnode(a.d->d));
+      site.arg_pointees.push_back(std::nullopt);
+      site.arg_offsets.push_back(std::nullopt);
+    }
+    else if ( a.t == mop_l && a.l != nullptr && a.l->off != 0
+              && a.l->var().is_reg_var() )
+    {
+      // A register variable with an offset: the value is `register + offset` - the address of
+      // `p->field`. The register holds the object, the offset is the field's offset inside it.
+      const lvar_t &lvar = a.l->var();
+      const int size = a.size > 0 ? a.size : 8;
+      const int preg = mreg2reg(lvar.get_reg1(), size);
+      site.args.push_back(Variable::varnode(SPACE_REGISTER, (size_t)preg, (size_t)size));
+      site.arg_pointees.push_back(std::nullopt);
+      site.arg_offsets.push_back((uint64_t)(int64_t)a.l->off);
+    }
+    else if ( a.t == mop_sc && a.scif != nullptr && a.scif->has_reg() )
+    {
+      // A scattered operand: the value is a register plus a constant - the address of `p->field`.
+      // The register holds the object, the constant is the field's offset inside it.
+      const scif_t &scattered = *a.scif;
+      const int reg = scattered.reg1();
+      const int offset = (int)(uint16)(scattered.get_reginfo() >> 16);
+      const int size = a.size > 0 ? a.size : 8;
+      site.args.push_back(Variable::varnode(SPACE_REGISTER, (size_t)reg, (size_t)size));
+      site.arg_pointees.push_back(std::nullopt);
+      site.arg_offsets.push_back((uint64_t)(int64_t)offset);
     }
     else
     {
       site.args.push_back(dest_varnode(a));
       site.arg_pointees.push_back(std::nullopt);
+      site.arg_offsets.push_back(std::nullopt);
     }
   }
 

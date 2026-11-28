@@ -10,9 +10,11 @@
 #include <vector>
 
 #include <analysis/interproc.hpp>
+#include <trex/aggregate_types.hpp>
 #include <trex/il.hpp>
 #include <trex/lifted_frontend.hpp>
 #include <trex/pipeline.hpp>
+#include <trex/starts_at_analysis.hpp>
 #include <trex/structural.hpp>
 
 #include "harness.hpp"
@@ -238,6 +240,75 @@ TEST(interproc_merges_partial_layouts)
   CHECK(joined != nullptr);
   CHECK(joined->colocated_struct_fields.contains(8));
   CHECK(joined->colocated_struct_fields.contains(16));
+}
+
+// `p + 32` passed to a callee must become a field of `p`'s aggregate, not just a type on the
+// temporary pointer. The callee's parameter points at a struct with a field at offset 8; the
+// caller's base points at a struct with no fields. After propagation the base pointee must have
+// offset 32 whose field in turn has offset 8.
+TEST(interproc_rebases_field_arguments)
+{
+  static const char *kRebaseLifted =
+"PROGRAM\n\
+name rebase-test\n\
+big_endian false\n\
+\n\
+ADDRESS_SPACES\n\
+        0 ram 8\n\
+\n\
+PCODE_LISTING\n\
+        00100000 caller\n\
+                Unaffected:\n\
+                00100000 (register, 0x90, 8) LOAD (const, 0x0, 4) , (register, 0x80, 8)\n\
+                00100000 (unique, 0x3000, 8) INT_ADD (register, 0x80, 8) , (const, 0x20, 8)\n\
+                00100000 (register, 0x80, 8) COPY (unique, 0x3000, 8)\n\
+                00100000  ---  CALLWITHFALLTHROUGH (ram, 0x100010, 8)\n\
+\n\
+        00100010 callee\n\
+                Unaffected:\n\
+                00100010 (unique, 0x4000, 8) INT_ADD (register, 0x80, 8) , (const, 0x8, 8)\n\
+                00100010 (register, 0x90, 8) LOAD (const, 0x0, 4) , (unique, 0x4000, 8)\n";
+
+  std::shared_ptr<trex::Program> program = trex::lift_program_from_lifted_text(kRebaseLifted);
+  trex::StructuralTypes types = trex::infer_structural_types(program);
+  {
+    std::shared_ptr<trex::StructuralTypes> inferred =
+      std::make_shared<trex::StructuralTypes>(types.deep_clone());
+    std::shared_ptr<trex::CoLocated> colocated =
+      std::make_shared<trex::CoLocated>(trex::CoLocated::analyze(inferred));
+    trex::AggregateTypes aggregate = trex::AggregateTypes::analyze(colocated);
+    types = aggregate.to_structural_types();
+  }
+  const size_t reg = register_space(*program);
+  const Variable caller_arg = Variable::varnode(reg, 0x80, 8);
+  const Variable callee_param = Variable::varnode(reg, 0x80, 8);
+
+  trex::interproc::FunctionInterface callee;
+  callee.func = 1;
+  callee.params.push_back(callee_param);
+
+  trex::interproc::CallSite site;
+  site.caller = 0;
+  site.callee_ea = 0x100010;
+  site.callee_func = 1;
+  site.args.push_back(caller_arg);
+
+  trex::interproc::Stats stats;
+  trex::interproc::propagate(types, { callee }, { site }, /*aggregate_sites=*/false,
+                             /*layout_aware=*/true, stats);
+
+  bool found_rebased = false;
+  for ( const auto &entry : types.types.currently_alive_objects_iter() )
+  {
+    const trex::StructuralType &parent = entry.get();
+    const auto at32 = parent.colocated_struct_fields.find(32);
+    if ( at32 == parent.colocated_struct_fields.end() )
+      continue;
+    const trex::StructuralType *field = types.get_type_from_index(at32->second);
+    if ( field != nullptr && field->colocated_struct_fields.contains(8) )
+      found_rebased = true;
+  }
+  CHECK(found_rebased);
 }
 
 // An unresolved indirect call must not bind anything and must be counted.
