@@ -75,6 +75,9 @@ enum run_arg_t
 /// those of the callee's parameters/returned value, aggregating across call sites (upstream paper,
 /// §3.3 footnote 9). On by default; `TREXIDA_INTERPROC=0` or the toggle action turns it off.
 bool g_interproc = true;
+/// Global layout closure: opt-in via `TREXIDA_GLOBAL_CLOSURE=1`. Computed in `run_inference`
+/// from the lifted call sites and passed to the inter-procedural pipeline.
+bool g_global_closure = false;
 
 bool interproc_enabled_by_env()
 {
@@ -82,6 +85,27 @@ bool interproc_enabled_by_env()
   if ( qgetenv("TREXIDA_INTERPROC", &value) && !value.empty() )
     return value != "0";
   return true;
+}
+
+/// Select the phase-5 rounding strategy. The plugin defaults to the exact weighted-precision
+/// cover; `TREXIDA_ROUNDING=greedy` restores the byte-for-byte upstream port for comparisons.
+void configure_rounding_from_env()
+{
+  qstring value;
+  const bool set = qgetenv("TREXIDA_ROUNDING", &value) && !value.empty();
+  if ( set && value == "greedy" )
+  {
+    trex::config().type_rounding_algorithm = trex::TypeRoundingAlgorithm::UpstreamGreedy;
+    msg("[trexida] rounding: upstream-greedy\n");
+    return;
+  }
+  trex::config().type_rounding_algorithm =
+      trex::TypeRoundingAlgorithm::ExactWeightedPrecision;
+  if ( set && value != "exact" )
+    msg("[trexida] rounding: unknown TREXIDA_ROUNDING='%s'; using exact-weighted-precision\n",
+        value.c_str());
+  else
+    msg("[trexida] rounding: exact-weighted-precision\n");
 }
 
 /// vd_printer_t that forwards microcode text to IDA's message window.
@@ -155,6 +179,24 @@ func_t *current_function()
   qstring ea_env;
   if ( qgetenv("TREXIDA_PROBE_EA", &ea_env) && !ea_env.empty() )
     target = get_func((ea_t)strtoull(ea_env.c_str(), nullptr, 0));
+
+  // A benchmark/diagnostic run can select the root by name; this also works for exports that
+  // IDA renamed after loading but that still resolve through the name table.
+  qstring probe_name;
+  if ( target == nullptr && qgetenv("TREXIDA_PROBE_NAME", &probe_name) && !probe_name.empty() )
+  {
+    const ea_t probe_ea = get_name_ea(BADADDR, probe_name.c_str());
+    func_t *probe = probe_ea != BADADDR ? get_func(probe_ea) : nullptr;
+    if ( probe != nullptr )
+    {
+      target = probe;
+      msg("[trexida] probe function: %s @ %a\n", probe_name.c_str(), probe_ea);
+    }
+    else
+    {
+      msg("[trexida] probe function not found: %s\n", probe_name.c_str());
+    }
+  }
 
   if ( target == nullptr )
     target = get_func(get_screen_ea());
@@ -710,6 +752,8 @@ void export_run(const LastRun &run)
 
 void run_inference(const std::vector<func_t *> &functions)
 {
+  configure_rounding_from_env();
+
   if ( functions.empty() )
   {
     msg("[trexida] no function in scope\n");
@@ -809,12 +853,21 @@ void run_inference(const std::vector<func_t *> &functions)
       s.callee_func = it->second;
   }
 
+  qstring closure_env;
+  g_global_closure = qgetenv("TREXIDA_GLOBAL_CLOSURE", &closure_env)
+      && !closure_env.empty() && closure_env != "0";
+  if ( !g_interproc || lifted.calls.empty() )
+    g_global_closure = false;
+  msg("[trexida] global layout closure: %s\n", g_global_closure ? "on" : "off");
+
   const bool ip_enabled = g_interproc && !sites.empty();
   trex::TrexPipelineResult res;
+  trex::interproc::InterprocResult ir;
   if ( ip_enabled )
   {
-    trex::interproc::InterprocResult ir = trex::interproc::run_trex_pipeline_interproc(
-      lifted.program, vars, lifted.interfaces, sites, /*aggregate_sites=*/true, ip_stats);
+    ir = trex::interproc::run_trex_pipeline_interproc(
+      lifted.program, vars, lifted.interfaces, sites, /*aggregate_sites=*/true,
+      g_global_closure, ip_stats);
     res = std::move(ir.pipeline);
     ip_ran = ir.propagated;
   }
@@ -839,6 +892,20 @@ void run_inference(const std::vector<func_t *> &functions)
           (int)ip_stats.missing_values);
     else
       msg("[trexida] inter-procedural pass aborted (join invariant); types are per-function\n");
+  }
+
+  if ( ip_enabled && ir.closure_ran )
+  {
+    msg("[trexida] global closure: %llu node(s), %llu ref edge(s), %llu deref edge(s), "
+        "%llu class(es), %llu merge(s), %llu rejected, %llu hub skip(s), max class %llu\n",
+        (unsigned long long)ir.closure_stats.nodes,
+        (unsigned long long)ir.closure_stats.ref_edges,
+        (unsigned long long)ir.closure_stats.deref_edges,
+        (unsigned long long)ir.closure_stats.classes,
+        (unsigned long long)ir.closure_stats.merges,
+        (unsigned long long)ir.closure_stats.rejected,
+        (unsigned long long)ir.closure_stats.hub_skips,
+        (unsigned long long)ir.closure_stats.max_class);
   }
 
   trex::log::reset_sink();

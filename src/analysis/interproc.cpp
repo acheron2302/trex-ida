@@ -10,6 +10,7 @@
 // the aggregate analysis needs to see.
 
 #include <analysis/interproc.hpp>
+#include <analysis/global_closure.hpp>
 
 #include <algorithm>
 #include <map>
@@ -73,7 +74,9 @@ bind_values(StructuralTypes& types,
             const std::optional<trex::Variable>& a,
             size_t b_func,
             const std::optional<trex::Variable>& b,
-            Stats& stats)
+            bool layout_aware,
+            Stats& stats,
+            ClosureStats* closure_stats)
 {
   if (!a.has_value() || !b.has_value())
     return false;
@@ -81,8 +84,10 @@ bind_values(StructuralTypes& types,
   std::optional<Index> ib = index_of(types, b_func, *b, stats);
   if (!ia.has_value() || !ib.has_value())
     return false;
+  if (layout_aware)
+    return join_layout_aware(types, *ia, *ib, closure_stats);
   types.types.join(*ia, *ib);
-  return true;
+  return types.types.index_eq(*ia, *ib);
 }
 
 /// `param` is a pointer that points at `pointee` (an argument was passed by
@@ -123,7 +128,9 @@ propagate(StructuralTypes& types,
           const std::vector<FunctionInterface>& interfaces,
           const std::vector<CallSite>& sites,
           bool aggregate_sites,
-          Stats& stats)
+          bool layout_aware,
+          Stats& stats,
+          ClosureStats* closure_stats)
 {
   std::map<size_t, const FunctionInterface*> iface_by_func;
   for (const FunctionInterface& fi : interfaces)
@@ -154,8 +161,8 @@ propagate(StructuralTypes& types,
       // A plain value argument joins with the parameter; an argument passed by
       // address makes the parameter a pointer to the addressed variable instead
       // (see `CallSite::arg_pointees`).
-      if (bind_values(
-            types, s.caller, s.args[i], *s.callee_func, fi.params[i], stats))
+      if (bind_values(types, s.caller, s.args[i], *s.callee_func, fi.params[i],
+                      layout_aware, stats, closure_stats))
         ++stats.param_binds;
       else if (i < s.arg_pointees.size() && bind_pointee(types,
                                                          *s.callee_func,
@@ -165,8 +172,8 @@ propagate(StructuralTypes& types,
                                                          stats))
         ++stats.param_binds;
     }
-    if (bind_values(
-          types, s.caller, s.result, *s.callee_func, fi.result, stats))
+    if (bind_values(types, s.caller, s.result, *s.callee_func, fi.result,
+                    layout_aware, stats, closure_stats))
       ++stats.result_binds;
   }
 
@@ -199,7 +206,9 @@ propagate(StructuralTypes& types,
                         first->args[i],
                         other->caller,
                         other->args[i],
-                        stats))
+                        layout_aware,
+                        stats,
+                        closure_stats))
           ++stats.site_groups;
         else if (i < first->arg_pointees.size()) {
           // Both sites pass an address: joining the two addressed variables
@@ -212,7 +221,9 @@ propagate(StructuralTypes& types,
                           i < other->arg_pointees.size()
                             ? other->arg_pointees[i]
                             : std::optional<trex::Variable>(),
-                          stats))
+                          layout_aware,
+                          stats,
+                          closure_stats))
             ++stats.site_groups;
         }
       }
@@ -221,7 +232,9 @@ propagate(StructuralTypes& types,
                       first->result,
                       other->caller,
                       other->result,
-                      stats))
+                      layout_aware,
+                      stats,
+                      closure_stats))
         ++stats.site_groups;
     }
   }
@@ -233,13 +246,18 @@ run_trex_pipeline_interproc(const std::shared_ptr<const trex::Program>& program,
                             const std::vector<FunctionInterface>& interfaces,
                             const std::vector<CallSite>& sites,
                             bool aggregate_sites,
-                            Stats& stats)
+                            bool global_closure,
+                            Stats& stats,
+                            ClosureStats* closure_stats)
 {
   InterprocResult out;
 
   // ---------------------------------------------------------------- structural
   // inference
   StructuralTypes types = infer_structural_types(program);
+  ClosureStats closure;
+  const size_t pointer_size =
+    types.ssa != nullptr ? types.ssa->program->pointer_size : 0;
 
   // Propagate on a clone: if a join trips one of the container's invariants,
   // the run falls back to the per-function types instead of half-merged ones.
@@ -248,30 +266,65 @@ run_trex_pipeline_interproc(const std::shared_ptr<const trex::Program>& program,
   StructuralTypes merged = types.deep_clone();
   bool propagated = true;
   try {
-    propagate(merged, interfaces, sites, aggregate_sites, stats);
+    propagate(merged, interfaces, sites, aggregate_sites,
+              /*layout_aware=*/global_closure, stats, &closure);
   } catch (...) {
     propagated = false;
     stats = Stats{};
+    closure = ClosureStats{};
   }
   out.propagated = propagated;
   out.stats = stats;
 
-  StructuralTypes& use = propagated ? merged : types;
+  // ---------------------------------------------------------------- closure
+  // The pairwise joins above already use the layout-aware join when the toggle
+  // is on, so partial fields survive the first phase. The graph pass then
+  // closes classes that no direct call edge links.
+  std::shared_ptr<StructuralTypes> use;
+  bool closure_ran = false;
+  if (propagated && global_closure) {
+    std::optional<StructuralTypes> fallback;
+    try {
+      fallback = merged.deep_clone();
+      std::shared_ptr<StructuralTypes> closed =
+        std::make_shared<StructuralTypes>(std::move(merged));
+      CoLocated probe = CoLocated::analyze(closed);
+      run_global_closure(*closed, interfaces, sites, probe, pointer_size,
+                         aggregate_sites, closure);
+      closure_ran = true;
+      use = std::move(closed);
+    } catch (...) {
+      use = fallback.has_value()
+        ? std::make_shared<StructuralTypes>(std::move(*fallback))
+        : std::make_shared<StructuralTypes>(types.deep_clone());
+      closure = ClosureStats{};
+      closure_ran = false;
+    }
+  } else if (propagated) {
+    use = std::make_shared<StructuralTypes>(std::move(merged));
+  } else {
+    // `merged` may be partially mutated after an aborted propagation.
+    use = std::make_shared<StructuralTypes>(types.deep_clone());
+  }
+  out.closure_ran = closure_ran;
+  out.closure_stats = closure;
+  if (closure_stats != nullptr)
+    *closure_stats = closure;
 
   // ---------------------------------------------------------------- colocation
   // + aggregates
   std::shared_ptr<StructuralTypes> structured;
   if (config().enable_colocation_analysis) {
-    std::shared_ptr<StructuralTypes> inferred =
-      std::make_shared<StructuralTypes>(std::move(use));
+    // Re-run the analysis after a closure: the probe's constraints were built
+    // from the pre-join types and are stale once classes have merged.
     std::shared_ptr<CoLocated> colocated =
-      std::make_shared<CoLocated>(CoLocated::analyze(inferred));
+      std::make_shared<CoLocated>(CoLocated::analyze(use));
     AggregateTypes aggregate = AggregateTypes::analyze(colocated);
     structured =
       std::make_shared<StructuralTypes>(aggregate.to_structural_types());
     out.pipeline.colocation_analysis_ran = true;
   } else {
-    structured = std::make_shared<StructuralTypes>(std::move(use));
+    structured = use;
   }
   out.pipeline.structured_types = structured;
 

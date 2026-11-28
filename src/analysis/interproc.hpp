@@ -59,6 +59,20 @@ struct CallSite
   std::optional<trex::Variable> result;
 };
 
+/// Counters for the opt-in global layout closure. Kept separate from `Stats` so the pairwise
+/// propagation's report is unchanged when the closure is off.
+struct ClosureStats
+{
+  size_t nodes = 0;
+  size_t ref_edges = 0;
+  size_t deref_edges = 0;
+  size_t classes = 0;
+  size_t merges = 0;
+  size_t rejected = 0;
+  size_t hub_skips = 0;
+  size_t max_class = 0;
+};
+
 /// What a propagation run did, for the log line.
 struct Stats
 {
@@ -70,12 +84,24 @@ struct Stats
   size_t missing_values = 0; ///< values skipped: no IL variable, no SSA variable, or no type yet
 };
 
-/// Join the types of all variables linked by call edges in `types`.
+/// Join the types of all variables linked by call edges in `types`. When `layout_aware` is true
+/// the joins go through `join_layout_aware` (rejecting overlapping field layouts) instead of the
+/// container's plain join.
 void propagate(trex::StructuralTypes &types,
                const std::vector<FunctionInterface> &interfaces,
                const std::vector<CallSite> &sites,
                bool aggregate_sites,
-               Stats &stats);
+               bool layout_aware,
+               Stats &stats,
+               ClosureStats *closure_stats = nullptr);
+
+/// Join two structural types while preserving both partial field layouts. Rejects the merge when
+/// two different field offsets have overlapping byte ranges. Used by `propagate` (when
+/// layout-aware) and by the global closure pass. May recurse into pointees and matching fields.
+bool join_layout_aware(trex::StructuralTypes &types,
+                       trex::Index a,
+                       trex::Index b,
+                       ClosureStats *stats);
 
 /// The result of the pipeline with the inter-procedural pass between inference and the aggregate
 /// analysis. Kept separate from `TrexPipelineResult` so that no core header has to change.
@@ -83,7 +109,9 @@ struct InterprocResult
 {
   trex::TrexPipelineResult pipeline; ///< exactly what `run_trex_pipeline` would have produced
   bool propagated = false;           ///< false: the pass was disabled or aborted (stats zeroed)
+  bool closure_ran = false;          ///< the opt-in global layout closure completed
   Stats stats;
+  ClosureStats closure_stats;
 };
 
 /// Run inference + inter-procedural propagation + serialization for a lifted program.
@@ -93,6 +121,8 @@ InterprocResult run_trex_pipeline_interproc(
     const std::vector<FunctionInterface> &interfaces,
     const std::vector<CallSite> &sites,
     bool aggregate_sites,
-    Stats &stats);
+    bool global_closure,
+    Stats &stats,
+    ClosureStats *closure_stats = nullptr);
 
 } // namespace trex::interproc

@@ -106,7 +106,8 @@ TEST(interproc_links_caller_and_callee)
 
   trex::StructuralTypes merged = types.deep_clone();
   trex::interproc::Stats stats;
-  trex::interproc::propagate(merged, interfaces, sites, /*aggregate_sites=*/false, stats);
+  trex::interproc::propagate(merged, interfaces, sites, /*aggregate_sites=*/false,
+                             /*layout_aware=*/false, stats);
   CHECK_EQ(stats.sites, (size_t)1);
   CHECK_EQ(stats.param_binds, (size_t)1);
 
@@ -127,7 +128,8 @@ TEST(interproc_pipeline_matches_plain_pipeline)
   trex::TrexPipelineResult plain = trex::run_trex_pipeline(program, vars);
   trex::interproc::Stats stats;
   trex::interproc::InterprocResult with_pass
-    = trex::interproc::run_trex_pipeline_interproc(program, vars, {}, {}, false, stats);
+    = trex::interproc::run_trex_pipeline_interproc(
+        program, vars, {}, {}, false, /*global_closure=*/false, stats);
 
   CHECK(with_pass.propagated);
   CHECK_EQ(plain.structural_text, with_pass.pipeline.structural_text);
@@ -164,7 +166,8 @@ TEST(interproc_aggregates_sites)
   {
     trex::StructuralTypes merged = types.deep_clone();
     trex::interproc::Stats stats;
-    trex::interproc::propagate(merged, {}, sites, /*aggregate_sites=*/true, stats);
+    trex::interproc::propagate(merged, {}, sites, /*aggregate_sites=*/true,
+                               /*layout_aware=*/false, stats);
     CHECK_EQ(stats.site_groups, (size_t)1);
     std::optional<trex::Index> a = type_of(merged, 0, first);
     std::optional<trex::Index> b = type_of(merged, 0, second);
@@ -176,7 +179,8 @@ TEST(interproc_aggregates_sites)
   {
     trex::StructuralTypes merged = types.deep_clone();
     trex::interproc::Stats stats;
-    trex::interproc::propagate(merged, {}, sites, /*aggregate_sites=*/false, stats);
+    trex::interproc::propagate(merged, {}, sites, /*aggregate_sites=*/false,
+                               /*layout_aware=*/false, stats);
     CHECK_EQ(stats.site_groups, (size_t)0);
     std::optional<trex::Index> a = type_of(merged, 0, first);
     std::optional<trex::Index> b = type_of(merged, 0, second);
@@ -184,6 +188,56 @@ TEST(interproc_aggregates_sites)
     CHECK(b.has_value());
     CHECK(!merged.are_equal_at_indexes(*a, *b));
   }
+}
+
+// Layout-aware propagation must preserve both sides' partial field layouts instead of letting the
+// structural join drop one set of offsets.
+TEST(interproc_merges_partial_layouts)
+{
+  std::shared_ptr<trex::Program> program = make_program();
+  trex::StructuralTypes types = trex::infer_structural_types(program);
+  const size_t reg = register_space(*program);
+  const Variable caller_arg = Variable::varnode(reg, 0x80, 8);
+  const Variable callee_param = Variable::varnode(reg, 0xb0, 8);
+
+  std::optional<trex::Index> caller_idx = type_of(types, 0, caller_arg);
+  std::optional<trex::Index> callee_idx = type_of(types, 1, callee_param);
+  CHECK(caller_idx.has_value());
+  CHECK(callee_idx.has_value());
+  CHECK(!types.are_equal_at_indexes(*caller_idx, *callee_idx));
+
+  trex::Index field_a = types.types.insert(trex::StructuralType{});
+  trex::Index field_b = types.types.insert(trex::StructuralType{});
+  types.types.get_mut(field_a).upper_bound_size = 4;
+  types.types.get_mut(field_b).upper_bound_size = 4;
+  types.types.get_mut(*caller_idx).upper_bound_size = 4;
+  types.types.get_mut(*callee_idx).upper_bound_size = 4;
+  types.types.get_mut(*caller_idx).colocated_struct_fields[8] = field_a;
+  types.types.get_mut(*callee_idx).colocated_struct_fields[16] = field_b;
+
+  trex::interproc::FunctionInterface callee;
+  callee.func = 1;
+  callee.params.push_back(callee_param);
+
+  trex::interproc::CallSite site;
+  site.caller = 0;
+  site.callee_ea = 0x100010;
+  site.callee_func = 1;
+  site.args.push_back(caller_arg);
+
+  trex::interproc::Stats stats;
+  trex::interproc::propagate(types, { callee }, { site }, /*aggregate_sites=*/false,
+                             /*layout_aware=*/true, stats);
+
+  std::optional<trex::Index> after_a = type_of(types, 0, caller_arg);
+  std::optional<trex::Index> after_b = type_of(types, 1, callee_param);
+  CHECK(after_a.has_value());
+  CHECK(after_b.has_value());
+  CHECK(types.are_equal_at_indexes(*after_a, *after_b));
+  const trex::StructuralType *joined = types.get_type_from_index(*after_a);
+  CHECK(joined != nullptr);
+  CHECK(joined->colocated_struct_fields.contains(8));
+  CHECK(joined->colocated_struct_fields.contains(16));
 }
 
 // An unresolved indirect call must not bind anything and must be counted.
@@ -201,7 +255,7 @@ TEST(interproc_skips_unresolved_indirect_calls)
 
   trex::StructuralTypes merged = types.deep_clone();
   trex::interproc::Stats stats;
-  trex::interproc::propagate(merged, {}, { site }, true, stats);
+  trex::interproc::propagate(merged, {}, { site }, true, /*layout_aware=*/false, stats);
   CHECK_EQ(stats.sites, (size_t)0);
   CHECK_EQ(stats.unresolved, (size_t)1);
   CHECK_EQ(stats.param_binds, (size_t)0);
