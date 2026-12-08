@@ -11,7 +11,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Exceptions must be on for every target: the core reports invariant violations by throwing
 # (see include/trex/error.hpp). Stated explicitly so a stray reconfigure cannot lose it.
-add_compile_options(/EHsc)
+# (MSVC and icx-cl need the flag; GCC and Clang enable exceptions by default and reject /EHsc.)
+add_compile_options($<$<OR:$<CXX_COMPILER_ID:MSVC>,$<CXX_COMPILER_ID:IntelLLVM>>:/EHsc>)
+
+# The static libraries are linked into the plugin shared object, so their objects must be
+# position-independent: a no-op on Windows, required on Linux and macOS.
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 # Convention from the upstream trexida README and from scripts/build-*.bat: callers set
 # `%IDASDK%` (the SDK root, e.g. `E:\dev\ida-sdk-9.3`) and optionally `%IDADIR%`. Two
@@ -75,40 +80,122 @@ elseif(CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")
     message(FATAL_ERROR "IntelLLVM build requires the MSVC-compatible driver icx-cl, got: ${CMAKE_CXX_COMPILER}")
   endif()
   set(TREX_COMPILER_NAME "Intel oneAPI (icx-cl)")
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+  set(TREX_COMPILER_NAME "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
 else()
-  message(FATAL_ERROR "Unsupported compiler id '${CMAKE_CXX_COMPILER_ID}': need MSVC or IntelLLVM (icx-cl)")
+  message(FATAL_ERROR
+    "Unsupported compiler id '${CMAKE_CXX_COMPILER_ID}': need MSVC, IntelLLVM (icx-cl), GCC or Clang")
 endif()
 message(STATUS "trexida: compiler = ${TREX_COMPILER_NAME}")
 
 if(NOT EXISTS "${IDA_SDK_SRC_DIR}/include/hexrays.hpp")
   message(FATAL_ERROR "IDA SDK headers not found at '${IDA_SDK_SRC_DIR}/include' (set -DIDA_SDK_DIR= or -DIDA_SDK_SRC_DIR=)")
 endif()
-# Older SDK tags (v9.2, v9.3.0-release, v9.3.0-sdk.1) put the Windows x64 import library in
-# 'lib/x64_win_vc_64'; v9.3.0-sdk.2 and everything newer use 'lib/x64_win_64'. Same library, so
-# accept either layout.
+# ------------------------------------------------------- IDA import library ---
+# The SDK's stub library is named per platform (ida.lib / libida.so / libida.dylib) and lives in
+# a directory named per architecture and platform. Older SDK tags (v9.2, v9.3.0-release,
+# v9.3.0-sdk.1) spell that directory with the compiler in it ('x64_win_vc_64',
+# 'x64_linux_gcc_64', 'x64_mac_clang_64'); v9.3.0-sdk.2 and everything newer drop it
+# ('x64_win_64', 'x64_linux_64', 'x64_mac_64'). Same library either way, so probe both layouts.
+if(WIN32)
+  set(TREX_LIB_NAME "ida.lib")
+elseif(APPLE)
+  set(TREX_LIB_NAME "libida.dylib")
+else()
+  set(TREX_LIB_NAME "libida.so")
+endif()
+
+# Resolve one architecture's stub library, or empty when this SDK tag does not ship it.
+function(trex_ida_lib_for_arch arch lib_name out)
+  set(_found "")
+  foreach(_dir "${arch}_win_64" "${arch}_win_vc_64" "${arch}_mac_64" "${arch}_mac_clang_64"
+              "${arch}_linux_64" "${arch}_linux_gcc_64")
+    if(EXISTS "${IDA_SDK_SRC_DIR}/lib/${_dir}/${lib_name}")
+      set(_found "${IDA_SDK_SRC_DIR}/lib/${_dir}/${lib_name}")
+      break()
+    endif()
+  endforeach()
+  set(${out} "${_found}" PARENT_SCOPE)
+endfunction()
+
+set(TREX_ARCH "x64")
+set(_trex_osx_n 0)
+if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+  list(LENGTH CMAKE_OSX_ARCHITECTURES _trex_osx_n)
+  list(GET CMAKE_OSX_ARCHITECTURES 0 _trex_first_arch)
+else()
+  set(_trex_first_arch "${CMAKE_SYSTEM_PROCESSOR}")
+endif()
+string(TOLOWER "${_trex_first_arch}" _trex_first_arch)
+if(_trex_first_arch MATCHES "^(arm64|aarch64)$")
+  set(TREX_ARCH "arm64")
+endif()
+
 set(IDA_LIB "")
-foreach(_ida_lib_dir "x64_win_64" "x64_win_vc_64")
-  if(EXISTS "${IDA_SDK_SRC_DIR}/lib/${_ida_lib_dir}/ida.lib")
-    set(IDA_LIB "${IDA_SDK_SRC_DIR}/lib/${_ida_lib_dir}/ida.lib")
+if(_trex_osx_n GREATER 1)
+  # Universal macOS: link against the per-architecture stubs merged with lipo, which is what the
+  # SDK's own idasdkConfig.cmake does for CMAKE_OSX_ARCHITECTURES with several entries.
+  set(_trex_parts "")
+  foreach(_arch IN LISTS CMAKE_OSX_ARCHITECTURES)
+    string(TOLOWER "${_arch}" _arch)
+    if(_arch MATCHES "^(arm64|aarch64)$")
+      set(_ida_arch "arm64")
+    elseif(_arch MATCHES "^(x86_64|x64|amd64)$")
+      set(_ida_arch "x64")
+    else()
+      message(FATAL_ERROR "Unsupported macOS architecture '${_arch}'")
+    endif()
+    trex_ida_lib_for_arch("${_ida_arch}" "${TREX_LIB_NAME}" _trex_part)
+    if(NOT _trex_part)
+      message(FATAL_ERROR
+        "IDA stub library for '${_arch}' not found under '${IDA_SDK_SRC_DIR}/lib'")
+    endif()
+    list(APPEND _trex_parts "${_trex_part}")
+  endforeach()
+  set(_trex_merged "${CMAKE_BINARY_DIR}/_ida_universal/${TREX_LIB_NAME}")
+  file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/_ida_universal")
+  execute_process(COMMAND lipo -create ${_trex_parts} -output "${_trex_merged}"
+                  RESULT_VARIABLE _trex_lipo_rc)
+  if(NOT _trex_lipo_rc EQUAL 0)
+    message(FATAL_ERROR "lipo failed merging the IDA stub libraries (${_trex_lipo_rc})")
   endif()
-endforeach()
+  set(IDA_LIB "${_trex_merged}")
+else()
+  trex_ida_lib_for_arch("${TREX_ARCH}" "${TREX_LIB_NAME}" IDA_LIB)
+endif()
+
 if(NOT IDA_LIB)
   message(FATAL_ERROR
-    "IDA import library not found: no ida.lib in '${IDA_SDK_SRC_DIR}/lib/x64_win_64' or "
-    "'${IDA_SDK_SRC_DIR}/lib/x64_win_vc_64' (set -DIDA_SDK_SRC_DIR=)")
+    "IDA import library '${TREX_LIB_NAME}' not found under '${IDA_SDK_SRC_DIR}/lib' for "
+    "architecture '${TREX_ARCH}' (set -DIDA_SDK_SRC_DIR=)")
 endif()
 message(STATUS "trexida: IDA import library = ${IDA_LIB}")
 
 # ------------------------------------------------------------ ida settings ---
 add_library(trex_ida_settings INTERFACE)
 target_include_directories(trex_ida_settings INTERFACE "${IDA_SDK_SRC_DIR}/include")
-target_compile_definitions(trex_ida_settings INTERFACE
-  __NT__ __IDP__ __EA64__=1 _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_DEPRECATE)
+target_compile_definitions(trex_ida_settings INTERFACE __IDP__ __EA64__=1)
 target_link_libraries(trex_ida_settings INTERFACE "${IDA_LIB}")
-if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+if(WIN32)
+  # __NT__ selects the Windows branch of the SDK headers; the CRT macros silence the deprecation
+  # warnings the SDK's own string helpers would otherwise produce.
+  target_compile_definitions(trex_ida_settings INTERFACE
+    __NT__ _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_DEPRECATE)
   target_compile_options(trex_ida_settings INTERFACE /W3 /wd4996 /wd4267 /wd4244 /wd4100)
 else()
-  target_compile_options(trex_ida_settings INTERFACE /W3 /wd4996 /wd4267 /wd4244 /wd4100)
+  # pro.h needs __UNIX__ for the idaman/ida_local definitions plus exactly one platform macro. The
+  # plugin entry point itself is declared by loader.hpp with default visibility, so hiding
+  # everything else keeps the dynamic symbol table to the one symbol IDA looks up.
+  target_compile_definitions(trex_ida_settings INTERFACE __UNIX__)
+  if(APPLE)
+    target_compile_definitions(trex_ida_settings INTERFACE __MAC__)
+  else()
+    target_compile_definitions(trex_ida_settings INTERFACE __LINUX__)
+  endif()
+  if(TREX_ARCH STREQUAL "arm64" AND _trex_osx_n LESS 2)
+    target_compile_definitions(trex_ida_settings INTERFACE __ARM__)
+  endif()
+  target_compile_options(trex_ida_settings INTERFACE -fno-strict-aliasing -fvisibility=hidden)
 endif()
 
 # ------------------------------------------------------------------ targets ---
@@ -116,6 +203,9 @@ endif()
 file(GLOB TREX_CORE_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/trex/*.cpp")
 add_library(trex_core STATIC ${TREX_CORE_SOURCES})
 target_include_directories(trex_core PUBLIC "${CMAKE_SOURCE_DIR}/include")
+# The core's log sink takes a std::mutex, which on Linux needs the pthread runtime.
+find_package(Threads REQUIRED)
+target_link_libraries(trex_core PUBLIC Threads::Threads)
 
 # Inter-procedural type propagation: IDA-free, uses only the core's public headers. Deliberately not
 # linked into trex_port_cli, so the differential gate keeps exercising the untouched upstream path.

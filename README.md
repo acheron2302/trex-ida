@@ -70,10 +70,10 @@ unit tests and the differential gate possible outside IDA.
 
 | | |
 |---|---|
-| OS / arch | Windows x64 (MSVC ABI, `lib/x64_win_64` — `lib/x64_win_vc_64` in older SDK tags, `__EA64__`). |
+| OS / arch | Windows x64 (`ida.lib`), Linux x64 (`libida.so`) and macOS x86_64 + arm64 (one universal `libida.dylib`); all `__EA64__`. The SDK stub directory is `lib/<arch>_<plat>_64`, spelled with the compiler in it (`x64_win_vc_64`, `x64_linux_gcc_64`, `x64_mac_clang_64`) in the SDK tags before v9.3.0-sdk.2. |
 | IDA | IDA Pro 9.x **with the decompiler** — without it the plugin refuses to load (`PLUGIN_SKIP`). Developed and verified against 9.4. |
 | IDA SDK | A checkout of the public [HexRaysSA/ida-sdk](https://github.com/HexRaysSA/ida-sdk); the plugin builds from `v9.2` upward. Point `IDASDK` at it (the build reads `${IDASDK}/src`). **The SDK must be the tag matching the IDA you run** — the decompiler handshake (`init_hexrays_plugin()`) compares a compile-time `HEXRAYS_API_MAGIC` against the running IDA, so a mismatched pair loads nothing and reports `no decompiler available` even with a valid license and the decompiler present. |
-| Compiler | Visual Studio 2022 (MSVC) or Intel oneAPI DPC++/C++ (`icx-cl`, MSVC-compatible driver). |
+| Compiler | Visual Studio 2022 (MSVC) or Intel oneAPI DPC++/C++ (`icx-cl`, MSVC-compatible driver) on Windows; GCC or Clang on Linux and macOS. |
 | Build tools | CMake ≥ 3.25, Ninja. |
 | Tests | Python 3 (stdlib only) and an installed IDA (`IDADIR`) for the end-to-end stages. |
 | Differential gate | A Rust toolchain — only `scripts/diff_oracle.py` needs it. |
@@ -109,6 +109,13 @@ and `IDEVARS` (oneAPI's `setvars.bat`). They read `IDASDK`/`IDADIR` from the env
 shared `scripts\buildenv.bat`, print the SDK they resolved, and stop with an explanation instead
 of configuring against a stale CMake cache. `build-icx.bat` and `build-dbg.bat` additionally call
 oneAPI's `setvars.bat`; set `IDEVARS` if it is not at `D:\Intel\oneAPI\setvars.bat`.
+
+The `.bat` wrappers are Windows-only; on Linux and macOS the two `cmake` commands above are the
+whole build (GCC or Clang). The plugin is written to the build directory as `trexida.so` /
+`trexida.dylib` (`trexida.dll` on Windows) and links the SDK stub of its own platform and
+architecture. On macOS, `-DCMAKE_OSX_ARCHITECTURES="x86_64;arm64"` produces the universal binary
+the plugin repository requires: CMake merges the per-architecture stubs with `lipo` at configure
+time, so one `trexida.dylib` serves both architectures.
 
 | Script | Purpose |
 |---|---|
@@ -162,9 +169,15 @@ refuses the handshake on a mismatch (see `no decompiler available` below).
 
 Pick the archive that matches the IDA you run; HCLI installs the one whose `idaVersions` matches
 the running IDA. The archives are attached to the GitHub releases of this repository, and
-`scripts/package_plugin.py` builds them from the plugin DLL and `ida-plugin.json`. The plugin
+`scripts/package_plugin.py` builds them from the plugin binaries and `ida-plugin.json`. The plugin
 name is the install directory, so it may only hold letters, digits, underscores and hyphens —
 the minor's dot is written as a hyphen (`trexida-9-4`), which is what `hcli plugin lint` accepts.
+
+Each archive is *fat*: it holds `trexida.dll`, `trexida.so` and one universal `trexida.dylib` next
+to a single `ida-plugin.json`. `entryPoint` is the bare `trexida`, so IDA appends the extension of
+the platform it runs on, and `platforms` lists exactly the platforms the archive carries. The
+macOS binary must be the universal `.dylib` — the packaging spec says the per-architecture
+`_x86_64.dylib` / `_aarch64.dylib` names are not supported by IDA yet.
 
 ### `no decompiler available`
 
@@ -319,7 +332,7 @@ applied variable refers to an aggregate that is not itself installed.
 | Write-back | `python tests\e2e\test_apply.py` | A second IDA session enumerates the database's user lvar settings and finds the trex-written types. |
 | Native local types | `python tests\e2e\test_local_types.py` | A second IDA session opens the type library: the aggregates are there, `field_<decimal>` members sit at their decimal byte offset, members do not overlap, gap members span exactly the bytes they cover, and at least one variable is typed by an aggregate from the library. |
 | Inter-procedural | `python tests\e2e\test_interproc.py` | With propagation on, `pass`, `use_a` and `use_b` share one aggregate pointer type; with `TREXIDA_INTERPROC=0` they stay per-function. |
-| Plugin archive | `python scripts\package_plugin.py --dll build-msvc\trexida.dll --ida-minor 9.4 --out dist\trexida-1.6.0-windows-x86_64-ida9.4.zip` | The archive holds `ida-plugin.json` and `trexida.dll` at its root, the metadata names the plugin for that IDA minor and pins `idaVersions` to it, and the version matches the plugin's own. |
+| Plugin archive | `python scripts\package_plugin.py --ida-minor 9.4 --binary build-msvc\trexida.dll --out dist\trexida-1.6.0-ida9.4.zip` | The archive holds `ida-plugin.json` and the binaries at its root, the metadata names the plugin for that IDA minor and pins `idaVersions` to it, `platforms` matches the binaries shipped, and the version matches the plugin's own. |
 | Everything | `python scripts\verify_all.py` | All of the above (`--skip-build` reuses the existing `build-icx` binaries). |
 
 The end-to-end drivers need an installed IDA: they use `IDADIR` when set, otherwise the default
@@ -328,17 +341,25 @@ before the run, so a database left open by an interactive IDA session cannot blo
 must see no types at all (`cl /O2 /GS-` for `fixture.c`, `/Od` for `interproc.c` so the calls
 survive inlining).
 
-`.github/workflows/ida-plugin.yml` runs the IDA-free half of this on every push: it discovers the
-newest public SDK tag per minor (9.2 upward), then for each one configures and builds the plugin
-with Ninja, runs the unit tests, checks the produced DLL with `dumpbin` (x64 image, imports
-`ida.dll`, no dynamic CRT/Python dependency) and uploads the plugin plus the test binaries as
-artifacts. The GitHub runners have no IDA and no license, so the IDA-driven stages stay local — the
-workflow says so explicitly rather than faking them.
+`.github/workflows/ida-plugin.yml` runs the IDA-free half of this on every push. It discovers the
+newest public SDK tag per minor (9.2 upward), builds the plugin on **Windows, Linux and macOS**
+for each of them (Ninja + MSVC / GCC / AppleClang; the macOS leg produces the universal
+`trexida.dylib`), runs the unit tests on every platform, and checks the produced binary per
+platform — `dumpbin` on Windows (x64 image, imports `ida.dll`, no dynamic CRT/Python/Qt
+dependency), `readelf`/`nm` on Linux and `lipo`/`otool`/`nm` on macOS, each asserting that the
+plugin exports `PLUGIN`. A `package` job then assembles one fat archive per IDA minor from the
+three binaries and uploads it; the release job attaches those archives on a tag. The GitHub
+runners have no IDA and no license, so the IDA-driven stages stay local — the workflow says so
+explicitly rather than faking them.
 
-* Every SDK minor in the matrix is a hard gate — the older minors are not advisory rows, so a
-  plugin that claims to build from `v9.2` upward cannot silently stop doing so, and a failure
-  names the exact SDK ref it happened on. `workflow_dispatch` takes an explicit `sdk_refs`
-  override for trying an unreleased or older ref.
+* Every SDK minor in the matrix is a hard gate on every platform — the older minors are not
+  advisory rows, so a plugin that claims to build from `v9.2` upward cannot silently stop doing
+  so, and a failure names the exact SDK ref and platform it happened on. `workflow_dispatch` takes
+  an explicit `sdk_refs` override for trying an unreleased or older ref; a ref that names no IDA
+  minor (a branch or a SHA) still builds, but it is not packaged, because the archive needs the
+  minor for its plugin name and `idaVersions`.
+* The `package` job fails if a platform leg did not produce its binary, so a release can never
+  advertise a platform the archive does not carry.
 * `-DIDA_INSTALL_DIR=""` is passed on purpose: the post-build deploy step must not trigger on a
   runner, even if `IDADIR` happens to be defined there.
 

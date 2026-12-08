@@ -6,7 +6,10 @@
     "version": "1.6.0",
     "idaVersions": ">=9.2",
     "platforms": [
-      "windows-x86_64"
+      "windows-x86_64",
+      "linux-x86_64",
+      "macos-x86_64",
+      "macos-aarch64"
     ],
     "description": "Reconstructs C types for the variables of a stripped binary from Hex-Rays microcode and writes the recovered structs, unions and pointers back into the IDA database. C++ port of TRex (USENIX Security '25).",
     "license": "MIT",

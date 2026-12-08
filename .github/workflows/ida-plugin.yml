@@ -1,10 +1,14 @@
-name: trexida (Windows, IDA SDK)
+name: trexida (Windows, Linux, macOS)
 
-# Builds the plugin against the public HexRaysSA/ida-sdk and runs every gate that does not need a
-# licensed IDA: the ported core's unit tests and the dumpbin checks on the produced DLL. The
-# differential gate against the vendored Rust TRex and the IDA-driven end-to-end stages
-# (tests/e2e/*.py, scripts/diff_oracle.py) stay local - GitHub runners have neither IDA nor a
-# license; see the README's Verification section.
+# Builds the plugin against the public HexRaysSA/ida-sdk on every platform IDA ships on and
+# attaches one plugin archive per IDA minor to the release. Each archive is "fat": it holds the
+# Windows, Linux and macOS binaries next to one ida-plugin.json, and entryPoint names the bare
+# plugin so IDA appends the extension for the platform it runs on.
+#
+# Every gate that does not need a licensed IDA runs here: the ported core's unit tests and the
+# per-platform checks on the produced binary. The differential gate against the vendored Rust TRex
+# and the IDA-driven end-to-end stages (tests/e2e/*.py, scripts/diff_oracle.py) stay local -
+# GitHub runners have neither IDA nor a license; see the README's Verification section.
 
 on:
   push:
@@ -34,7 +38,8 @@ jobs:
     name: Discover IDA SDK tags
     runs-on: ubuntu-latest
     outputs:
-      matrix: ${{ steps.discover.outputs.matrix }}
+      build_matrix: ${{ steps.discover.outputs.build_matrix }}
+      package_matrix: ${{ steps.discover.outputs.package_matrix }}
     steps:
       - name: Pick the newest public HexRaysSA/ida-sdk tag per minor
         id: discover
@@ -49,6 +54,15 @@ jobs:
           MIN_MINOR = 2  # oldest minor it is built against
 
           tag_re = re.compile(r"^v(\d+)\.(\d+)(?:\.(\d+))?(?:-([A-Za-z0-9.]+))?$")
+
+          # One build leg per platform IDA ships on. macOS is a single leg that produces the
+          # universal binary the packaging spec requires ("you must use .dylib for macOS
+          # currently"; the per-architecture names are not supported by IDA yet).
+          PLATFORMS = [
+              {"os": "windows-2022", "platform": "windows-x86_64", "ext": "dll"},
+              {"os": "ubuntu-latest", "platform": "linux-x86_64", "ext": "so"},
+              {"os": "macos-13", "platform": "macos-universal", "ext": "dylib"},
+          ]
 
 
           def fetch_tags():
@@ -97,36 +111,49 @@ jobs:
               sys.exit("no HexRaysSA/ida-sdk tag matches IDA %d.%d+" % (MAJOR, MIN_MINOR))
 
           newest = refs[-1]
-          matrix = []
+          build_matrix = []
+          package_matrix = []
           for ref in refs:
               m = tag_re.match(ref)
               minor = "%s.%s" % (m.group(1), m.group(2)) if m else ref
-              matrix.append({
-                  "sdk_ref": ref,
-                  "sdk_minor": minor,
-                  # A ref that names no IDA minor (a branch or a SHA, e.g. a manual
-                  # workflow_dispatch) cannot produce a plugin archive: the archive needs the
-                  # minor for its plugin name and idaVersions. Such a leg still builds.
-                  "package": "true" if m else "false",
-                  "artifact_name": "trexida-windows-msvc-%s" % safe(ref),
-              })
+              safe_ref = safe(ref)
+              for p in PLATFORMS:
+                  build_matrix.append({
+                      "os": p["os"],
+                      "platform": p["platform"],
+                      "ext": p["ext"],
+                      "sdk_ref": ref,
+                      "sdk_minor": minor,
+                      "artifact_name": "trexida-%s-%s" % (p["platform"], safe_ref),
+                  })
+              # A ref that names no IDA minor (a branch or a SHA, e.g. a manual dispatch) still
+              # builds, but it cannot produce an archive: the archive needs the minor for its
+              # plugin name and idaVersions.
+              if m:
+                  package_matrix.append({
+                      "sdk_ref": ref,
+                      "sdk_minor": minor,
+                      "artifact_pattern": "trexida-*-%s" % safe_ref,
+                  })
 
           print("SDK refs:", ", ".join(refs))
           print("newest: %s" % newest)
+          print("build legs: %d, package legs: %d" % (len(build_matrix), len(package_matrix)))
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-              out.write("matrix=" + json.dumps({"include": matrix}) + "\n")
+              out.write("build_matrix=" + json.dumps({"include": build_matrix}) + "\n")
+              out.write("package_matrix=" + json.dumps({"include": package_matrix}) + "\n")
           PY
 
   build:
-    name: Build (${{ matrix.sdk_minor }} / ${{ matrix.sdk_ref }})
+    name: Build (${{ matrix.platform }} / IDA ${{ matrix.sdk_minor }})
     needs: discover-sdk-tags
-    runs-on: windows-2022
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJson(needs.discover-sdk-tags.outputs.matrix) }}
+      matrix: ${{ fromJson(needs.discover-sdk-tags.outputs.build_matrix) }}
     env:
       BUILD_DIR: build
-      SDK_DIR: ${{ github.workspace }}\idasdk\src
+      SDK_DIR: ${{ github.workspace }}/idasdk/src
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -139,107 +166,131 @@ jobs:
           path: idasdk
 
       - name: Set up MSVC dev environment (x64)
+        if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
 
-      - name: Configure CMake
-        shell: pwsh
+      - name: Install Ninja
+        if: runner.os != 'Windows'
+        shell: bash
         run: |
+          if ! command -v ninja >/dev/null 2>&1; then
+            if [ "$RUNNER_OS" = "macOS" ]; then
+              brew install ninja
+            else
+              sudo apt-get update && sudo apt-get install -y ninja-build
+            fi
+          fi
+          ninja --version
+
+      - name: Configure CMake
+        shell: bash
+        run: |
+          set -eo pipefail
           # IDA_INSTALL_DIR is forced empty: the build's post-build step deploys to
-          # $env:IDADIR\plugins, and a runner that happens to define IDADIR must not pull the
-          # build towards a nonexistent IDA installation.
+          # $IDADIR/plugins, and a runner that happens to define IDADIR must not pull the build
+          # towards a nonexistent IDA installation.
           #
-          # No ErrorActionPreference=Stop in the steps that run native tools: Windows PowerShell
-          # turns anything a native tool writes to stderr (cmake and ninja both do) into an error
-          # record, and under -Stop that aborts the step even when the tool succeeds. Failures are
-          # taken from exit codes instead, which behaves the same on PowerShell 5.1 and 7.
-          cmake -S . -B $env:BUILD_DIR -G Ninja `
-            -DCMAKE_CXX_COMPILER=cl `
-            -DCMAKE_BUILD_TYPE=Release `
-            -DIDA_SDK_DIR="$env:SDK_DIR" `
-            -DIDA_INSTALL_DIR="" 2>&1
-          if ($LASTEXITCODE -ne 0) { throw "cmake configure failed ($LASTEXITCODE)" }
+          # macOS builds one universal binary: the SDK stubs are merged with lipo at configure
+          # time, so the archive ships a single trexida.dylib that IDA loads on both architectures.
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            cmake -S . -B "$BUILD_DIR" -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DIDA_SDK_DIR="$SDK_DIR" \
+              -DIDA_INSTALL_DIR="" \
+              "-DCMAKE_OSX_ARCHITECTURES=x86_64;arm64"
+          else
+            cmake -S . -B "$BUILD_DIR" -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DIDA_SDK_DIR="$SDK_DIR" \
+              -DIDA_INSTALL_DIR=""
+          fi
 
       - name: Build (Release)
-        shell: pwsh
-        run: |
-          cmake --build $env:BUILD_DIR --parallel 2>&1
-          if ($LASTEXITCODE -ne 0) { throw "build failed ($LASTEXITCODE)" }
+        shell: bash
+        run: cmake --build "$BUILD_DIR" --parallel
 
       - name: Core unit tests
-        shell: pwsh
+        shell: bash
+        run: "$BUILD_DIR/trex_unit_tests"
+
+      - name: Verify the plugin binary
+        shell: bash
         run: |
-          & "$env:BUILD_DIR\trex_unit_tests.exe" 2>&1
-          if ($LASTEXITCODE -ne 0) { throw "unit tests failed ($LASTEXITCODE)" }
-
-      - name: Verify the plugin DLL
-        shell: pwsh
-        run: |
-          # `throw` terminates the step (non-zero exit) under the default
-          # ErrorActionPreference=Continue as well, so this step needs no -Stop.
-          $dll = Join-Path $env:BUILD_DIR "trexida.dll"
-          if (-not (Test-Path $dll)) { throw "trexida.dll was not produced" }
-
-          $headers = dumpbin /nologo /headers $dll 2>&1
-          if (-not ($headers -match "8664 machine \(x64\)")) { throw "trexida.dll is not x64" }
-          Write-Host "ok: x64 image"
-
-          # A plugin must be a DLL that imports from ida.dll only. A dependency on the VC
-          # redistributable or on Python would mean the runtime library settings drifted.
-          $imports = dumpbin /nologo /imports $dll 2>&1
-          if (-not ($imports -match "(?i)\bida\.dll\b")) { throw "trexida.dll does not import ida.dll" }
-          Write-Host "ok: imports ida.dll"
-          foreach ($forbidden in @("VCRUNTIME", "MSVCP", "python3", "ucrtbase")) {
-            if ($imports -match $forbidden) {
-              throw "trexida.dll unexpectedly depends on $forbidden (static CRT expected)"
-            }
-          }
-          Write-Host "ok: no dynamic CRT / Python dependency"
-
-      - name: Package the plugin archive
-        if: ${{ matrix.package == 'true' }}
-        shell: pwsh
-        run: |
-          # One archive per IDA minor: the decompiler handshake compares a compile-time magic
-          # against the running IDA, so a DLL built against one SDK tag does not load in another
-          # minor. The archive therefore carries its own plugin name (trexida-<major>-<minor>,
-          # e.g. trexida-9-4) and pins idaVersions to that minor, which is what the plugin
-          # repository expects. Legs whose SDK ref names no minor (a branch or a SHA) are skipped.
-          $tagArgs = @()
-          if ("${{ github.ref_type }}" -eq "tag") { $tagArgs = @("--tag", "${{ github.ref_name }}") }
-          $refName = "${{ github.ref_name }}" -replace '[^A-Za-z0-9._-]', '_'
-          python scripts/package_plugin.py --dll "$env:BUILD_DIR\trexida.dll" `
-            --ida-minor "${{ matrix.sdk_minor }}" `
-            --out "dist/trexida-$refName-windows-x86_64-ida${{ matrix.sdk_minor }}.zip" `
-            @tagArgs 2>&1
-          if ($LASTEXITCODE -ne 0) { throw "packaging failed ($LASTEXITCODE)" }
+          set -euo pipefail
+          case "$RUNNER_OS" in
+            Windows)
+              dll="$BUILD_DIR/trexida.dll"
+              test -f "$dll"
+              dumpbin /nologo /headers "$dll" | grep -q "8664 machine (x64)"
+              echo "ok: x64 image"
+              # A plugin must import from ida.dll only. A dependency on the VC redistributable or
+              # on Python would mean the runtime library settings drifted.
+              imports=$(dumpbin /nologo /imports "$dll")
+              echo "$imports" | grep -qi "ida.dll"
+              echo "ok: imports ida.dll"
+              for forbidden in VCRUNTIME MSVCP python3 ucrtbase Qt; do
+                if echo "$imports" | grep -q "$forbidden"; then
+                  echo "trexida.dll unexpectedly depends on $forbidden"; exit 1
+                fi
+              done
+              echo "ok: no dynamic CRT / Python / Qt dependency"
+              dumpbin /nologo /exports "$dll" | grep -qw PLUGIN
+              echo "ok: exports PLUGIN"
+              ;;
+            Linux)
+              so="$BUILD_DIR/trexida.so"
+              test -f "$so"
+              readelf -h "$so" | grep -q "Advanced Micro Devices X86-64"
+              echo "ok: x86-64 image"
+              readelf -d "$so" | grep -q "libida.so"
+              echo "ok: links libida.so"
+              if readelf -d "$so" | grep -qi "libQt"; then
+                echo "trexida.so unexpectedly depends on Qt"; exit 1
+              fi
+              nm -D --defined-only "$so" | grep -qE " PLUGIN$"
+              echo "ok: exports PLUGIN"
+              ;;
+            macOS)
+              dylib="$BUILD_DIR/trexida.dylib"
+              test -f "$dylib"
+              archs=$(lipo -archs "$dylib")
+              echo "ok: architectures $archs"
+              echo "$archs" | grep -qw x86_64
+              echo "$archs" | grep -qw arm64
+              otool -L "$dylib" | grep -q "libida.dylib"
+              echo "ok: links libida.dylib"
+              # Mach-O prefixes C symbols with an underscore.
+              nm -g "$dylib" | grep -qE " _PLUGIN$"
+              echo "ok: exports PLUGIN"
+              ;;
+          esac
 
       - name: Write build info
-        shell: pwsh
+        shell: bash
         run: |
-          $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
-
-          # Compiler version from the file CMake generated (running `cl` here would push its
-          # banner through stderr, which ErrorActionPreference=Stop turns into a hard failure).
-          $version = "<unknown>"
-          foreach ($f in Get-ChildItem "$env:BUILD_DIR\CMakeFiles" -Filter CMakeCXXCompiler.cmake -Recurse) {
-            $m = Select-String -Path $f.FullName -Pattern '^set\(CMAKE_CXX_COMPILER_VERSION\s+"([^"]+)"'
-            if ($m) { $version = $m.Matches[0].Groups[1].Value; break }
-          }
-
-          @"
-          project:       trexida (TRex type reconstruction for IDA Pro)
-          ida sdk ref:   ${{ matrix.sdk_ref }}
-          ida sdk minor: ${{ matrix.sdk_minor }}
-          sdk root:      ${{ github.workspace }}\idasdk
-          compiler:      cl $version
-          build type:    Release
-          git sha:       ${{ github.sha }}
-          git ref:       ${{ github.ref }}
-          "@ | Out-File -FilePath artifacts\build-info.txt -Encoding utf8
-          "${{ matrix.sdk_ref }}" | Out-File -FilePath artifacts\ida-sdk-ref.txt -Encoding utf8
+          set -euo pipefail
+          mkdir -p artifacts
+          version="<unknown>"
+          for f in "$BUILD_DIR"/CMakeFiles/*/CMakeCXXCompiler.cmake "$BUILD_DIR"/CMakeFiles/CMakeCXXCompiler.cmake; do
+            if [ -f "$f" ]; then
+              v=$(sed -n 's/^set(CMAKE_CXX_COMPILER_VERSION "\([^"]*\)".*/\1/p' "$f" | head -1)
+              if [ -n "$v" ]; then version="$v"; break; fi
+            fi
+          done
+          {
+            echo "project:       trexida (TRex type reconstruction for IDA Pro)"
+            echo "platform:      ${{ matrix.platform }}"
+            echo "ida sdk ref:   ${{ matrix.sdk_ref }}"
+            echo "ida sdk minor: ${{ matrix.sdk_minor }}"
+            echo "sdk root:      ${{ github.workspace }}/idasdk"
+            echo "compiler:      ${{ matrix.os }} $version"
+            echo "build type:    Release"
+            echo "git sha:       ${{ github.sha }}"
+            echo "git ref:       ${{ github.ref }}"
+          } > artifacts/build-info.txt
+          printf '%s' "${{ matrix.sdk_ref }}" > artifacts/ida-sdk-ref.txt
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -248,32 +299,85 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           path: |
-            ${{ env.BUILD_DIR }}/trexida.dll
-            ${{ env.BUILD_DIR }}/trex_port_cli.exe
-            ${{ env.BUILD_DIR }}/trex_unit_tests.exe
+            ${{ env.BUILD_DIR }}/trexida.${{ matrix.ext }}
+            ${{ env.BUILD_DIR }}/trex_port_cli*
+            ${{ env.BUILD_DIR }}/trex_unit_tests*
             artifacts/*.txt
-            dist/*.zip
+
+  package:
+    name: Package (IDA ${{ matrix.sdk_minor }})
+    needs: [discover-sdk-tags, build]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.discover-sdk-tags.outputs.package_matrix) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download the binaries for ${{ matrix.sdk_ref }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ${{ matrix.artifact_pattern }}
+          path: artifacts
+          merge-multiple: false
+
+      - name: Build the plugin archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t bins < <(find artifacts -type f \
+            \( -name trexida.dll -o -name trexida.so -o -name trexida.dylib \) | sort)
+          echo "binaries:"
+          printf '  %s\n' "${bins[@]}"
+          # A partial archive would advertise platforms it does not carry, so every platform leg
+          # has to have produced its binary.
+          for want in trexida.dll trexida.so trexida.dylib; do
+            if ! printf '%s\n' "${bins[@]}" | grep -q "/$want$"; then
+              echo "missing $want - a platform leg did not produce it"; exit 1
+            fi
+          done
+
+          args=(--ida-minor "${{ matrix.sdk_minor }}")
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            args+=(--tag "${{ github.ref_name }}")
+          fi
+          for b in "${bins[@]}"; do args+=(--binary "$b"); done
+
+          ref_name=$(printf '%s' "${{ github.ref_name }}" | tr -c 'A-Za-z0-9._-' '_')
+          python scripts/package_plugin.py "${args[@]}" \
+            --out "dist/trexida-$ref_name-ida${{ matrix.sdk_minor }}.zip"
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: trexida-archive-${{ matrix.sdk_minor }}
+          if-no-files-found: error
+          retention-days: 14
+          path: dist/*.zip
 
   release:
     name: Publish GitHub release (tags only)
     if: ${{ startsWith(github.ref, 'refs/tags/') }}
-    needs: [build]
-    runs-on: windows-2022
+    needs: [package]
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Download every build artifact
+      - name: Download every archive
         uses: actions/download-artifact@v4
         with:
+          pattern: trexida-archive-*
           path: artifacts
+          merge-multiple: true
 
       - name: Collect the plugin archives
-        shell: pwsh
+        shell: bash
         run: |
-          # The build job already packaged one archive per SDK minor; the release attaches
-          # exactly those, one per IDA minor.
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Get-ChildItem artifacts -Recurse -Filter *.zip | ForEach-Object { Copy-Item $_.FullName (Join-Path dist $_.Name) -Force }
+          set -euo pipefail
+          mkdir -p dist
+          find artifacts -name '*.zip' -exec cp {} dist/ \;
+          ls -l dist
 
       - name: Publish the release
         uses: softprops/action-gh-release@v2
