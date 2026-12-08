@@ -108,13 +108,58 @@ endif()
 # Resolve one architecture's stub library, or empty when this SDK tag does not ship it.
 function(trex_ida_lib_for_arch arch lib_name out)
   set(_found "")
-  foreach(_dir "${arch}_win_64" "${arch}_win_vc_64" "${arch}_mac_64" "${arch}_mac_clang_64"
-              "${arch}_linux_64" "${arch}_linux_gcc_64")
-    if(EXISTS "${IDA_SDK_SRC_DIR}/lib/${_dir}/${lib_name}")
-      set(_found "${IDA_SDK_SRC_DIR}/lib/${_dir}/${lib_name}")
-      break()
+  file(GLOB _entries "${IDA_SDK_SRC_DIR}/lib/*")
+  set(_names "")
+  foreach(_entry ${_entries})
+    get_filename_component(_name "${_entry}" NAME)
+    string(TOLOWER "${_name}" _name)
+    list(APPEND _names "${_name}")
+  endforeach()
+  # Documented spellings first, matched case-insensitively: the SDK tags differ only in the case
+  # of these directory names (x64_mac_64 / X64_mac_64), which a case-sensitive runner sees and
+  # the case-insensitive macOS volume hides.
+  foreach(_cand ${arch}_win_64 "${arch}_win_vc_64" ${arch}_mac_64 "${arch}_mac_clang_64"
+               ${arch}_linux_64 "${arch}_linux_gcc_64")
+    string(TOLOWER "${_cand}" _cand)
+    list(FIND _names "${_cand}" _index)
+    if(NOT _index EQUAL -1)
+      list(GET _entries ${_index} _dir)
+      if(EXISTS "${_dir}/${lib_name}")
+        set(_found "${_dir}/${lib_name}")
+        break()
+      endif()
     endif()
   endforeach()
+  # Then whatever the tag called the directory for this architecture and platform.
+  if(NOT _found)
+    foreach(_entry ${_entries})
+      get_filename_component(_name "${_entry}" NAME)
+      string(TOLOWER "${_name}" _name)
+      if(_name MATCHES "^${arch}_(win|mac|linux)" AND EXISTS "${_entry}/${lib_name}")
+        set(_found "${_entry}/${lib_name}")
+        break()
+      endif()
+    endforeach()
+  endif()
+  # A tag that ships one multi-architecture stub at the top of lib/ instead of per-architecture
+  # directories: take it when lipo confirms the requested architecture is one of its slices.
+  if(NOT _found AND EXISTS "${IDA_SDK_SRC_DIR}/lib/${lib_name}")
+    set(_candidate "${IDA_SDK_SRC_DIR}/lib/${lib_name}")
+    set(_lipo_arch "${arch}")
+    if(arch STREQUAL "x64")
+      set(_lipo_arch "x86_64")
+    endif()
+    if(APPLE)
+      execute_process(COMMAND lipo -archs "${_candidate}"
+                      OUTPUT_VARIABLE _archs OUTPUT_STRIP_TRAILING_WHITESPACE
+                      ERROR_QUIET RESULT_VARIABLE _lipo_rc)
+      if(_lipo_rc EQUAL 0 AND _archs MATCHES "(^| )${_lipo_arch}( |$)")
+        set(_found "${_candidate}")
+      endif()
+    else()
+      set(_found "${_candidate}")
+    endif()
+  endif()
   set(${out} "${_found}" PARENT_SCOPE)
 endfunction()
 
@@ -154,10 +199,17 @@ if(_trex_osx_n GREATER 1)
   endforeach()
   set(_trex_merged "${CMAKE_BINARY_DIR}/_ida_universal/${TREX_LIB_NAME}")
   file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/_ida_universal")
-  execute_process(COMMAND lipo -create ${_trex_parts} -output "${_trex_merged}"
+  list(REMOVE_DUPLICATES _trex_parts)
+  list(LENGTH _trex_parts _trex_part_count)
+  if(_trex_part_count EQUAL 1)
+    # One stub serves every architecture: copy it instead of asking lipo to merge one file.
+    file(COPY "${_trex_parts}" DESTINATION "${CMAKE_BINARY_DIR}/_ida_universal")
+  else()
+    execute_process(COMMAND lipo -create ${_trex_parts} -output "${_trex_merged}"
                   RESULT_VARIABLE _trex_lipo_rc)
   if(NOT _trex_lipo_rc EQUAL 0)
     message(FATAL_ERROR "lipo failed merging the IDA stub libraries (${_trex_lipo_rc})")
+  endif()
   endif()
   set(IDA_LIB "${_trex_merged}")
 else()
@@ -165,9 +217,11 @@ else()
 endif()
 
 if(NOT IDA_LIB)
-  message(FATAL_ERROR
-    "IDA import library '${TREX_LIB_NAME}' not found under '${IDA_SDK_SRC_DIR}/lib' for "
-    "architecture '${TREX_ARCH}' (set -DIDA_SDK_SRC_DIR=)")
+      file(GLOB _trex_sdk_libdirs "${IDA_SDK_SRC_DIR}/lib/*")
+    message(FATAL_ERROR
+      "IDA import library '${TREX_LIB_NAME}' not found under '${IDA_SDK_SRC_DIR}/lib' "
+      "for architecture '${_arch}' (the SDK tag ships: ${_trex_sdk_libdirs}); "
+      "set -DIDA_SDK_SRC_DIR to the SDK's src directory")
 endif()
 message(STATUS "trexida: IDA import library = ${IDA_LIB}")
 

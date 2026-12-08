@@ -219,50 +219,61 @@ jobs:
             Windows)
               dll="$BUILD_DIR/trexida.dll"
               test -f "$dll" || { echo "missing $dll"; exit 1; }
-              dumpbin /nologo /headers "$dll" | grep -q "8664 machine (x64)"
+              command -v dumpbin >/dev/null || { echo "dumpbin is not on PATH"; exit 1; }
+              echo "evidence machine: $(dumpbin /nologo /headers "$dll" | grep -i machine | tr -s ' ')"
+              echo "evidence imports: $(dumpbin /nologo /imports "$dll" | grep -oE '[A-Za-z0-9_.-]+\.dll' | sort -u | tr '\n' ' ')"
+              echo "evidence exports: $(dumpbin /nologo /exports "$dll" | grep -i plugin | tr -s ' ')"
+              dumpbin /nologo /headers "$dll" | grep "8664 machine (x64)" >/dev/null
               echo "ok: x64 image"
               # A plugin must import from ida.dll only. A dependency on the VC redistributable or
               # on Python would mean the runtime library settings drifted.
               imports=$(dumpbin /nologo /imports "$dll")
-              echo "$imports" | grep -qi "ida.dll"
+              echo "$imports" | grep -i "ida.dll" >/dev/null
               echo "ok: imports ida.dll"
               for forbidden in VCRUNTIME MSVCP python3 ucrtbase Qt; do
-                if echo "$imports" | grep -q "$forbidden"; then
+                if echo "$imports" | grep "$forbidden" >/dev/null; then
                   echo "trexida.dll unexpectedly depends on $forbidden"; exit 1
                 fi
               done
               echo "ok: no dynamic CRT / Python / Qt dependency"
-              dumpbin /nologo /exports "$dll" | grep -qw PLUGIN
+              dumpbin /nologo /exports "$dll" | grep -w PLUGIN
               echo "ok: exports PLUGIN"
               ;;
             Linux)
               so="$BUILD_DIR/trexida.so"
               test -f "$so" || { echo "missing $so"; exit 1; }
-              readelf -h "$so" | grep -q "Advanced Micro Devices X86-64"
+              command -v readelf >/dev/null || { echo "readelf is not on PATH"; exit 1; }
+              echo "evidence machine: $(readelf -h "$so" | grep -iE 'machine|class' | tr -s ' ')"
+              echo "evidence exports: $(readelf --dyn-syms --defined-only "$so" | grep -i plugin | tr -s ' ')"
+              readelf -h "$so" | grep "Advanced Micro Devices X86-64" >/dev/null
               echo "ok: x86-64 image"
-              readelf -d "$so" | grep -q "libida.so"
+              readelf -d "$so" | grep "libida.so" >/dev/null
               echo "ok: links libida.so"
-              if readelf -d "$so" | grep -qi "libQt"; then
+              if readelf -d "$so" | grep -i "libQt"; then
                 echo "trexida.so unexpectedly depends on Qt"; exit 1
               fi
-              nm -D --defined-only "$so" | grep -qE " PLUGIN$"
+              nm -D --defined-only "$so" | grep -E " PLUGIN$" >/dev/null
               echo "ok: exports PLUGIN"
               ;;
             macOS)
               dylib="$BUILD_DIR/trexida.dylib"
               test -f "$dylib" || { echo "missing $dylib"; exit 1; }
+              command -v lipo >/dev/null || { echo "lipo is not on PATH"; exit 1; }
+              echo "evidence archs: $(lipo -archs "$dylib" 2>&1)"
+              echo "evidence links: $(otool -L "$dylib" 2>&1 | tail -n +2 | tr -s ' ')"
+              echo "evidence exports: $(nm -g "$dylib" 2>&1 | grep -i plugin)"
               archs=$(lipo -archs "$dylib")
               echo "ok: architectures $archs"
               # arm64 only: the release targets Apple silicon, and the packaging script declares
               # macos-aarch64 from this header.
-              echo "$archs" | grep -qw arm64
-              if echo "$archs" | grep -qw x86_64; then
+              echo "$archs" | grep -w arm64
+              if echo "$archs" | grep -w x86_64; then
                 echo "$dylib carries x86_64 but the release is arm64 only"; exit 1
               fi
-              otool -L "$dylib" | grep -q "libida.dylib"
+              otool -L "$dylib" | grep "libida.dylib" >/dev/null
               echo "ok: links libida.dylib"
               # Mach-O prefixes C symbols with an underscore.
-              nm -g "$dylib" | grep -qE " _PLUGIN$"
+              nm -g "$dylib" | grep -E " _PLUGIN$" >/dev/null
               echo "ok: exports PLUGIN"
               ;;
           esac
@@ -333,7 +344,7 @@ jobs:
           # A partial archive would advertise platforms it does not carry, so every platform leg
           # has to have produced its binary.
           for want in trexida.dll trexida.so trexida.dylib; do
-            if ! printf '%s\n' "${bins[@]}" | grep -q "/$want$"; then
+            if ! printf '%s\n' "${bins[@]}" | grep "/$want$"; then
               echo "missing $want - a platform leg did not produce it"; exit 1
             fi
           done
