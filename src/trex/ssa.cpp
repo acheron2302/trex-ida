@@ -244,16 +244,20 @@ SSA::compute_from(std::shared_ptr<const Program> program)
             // still gets an entry in `ins_inputs[il_pc]`. Skipping it would shift every
             // following input by one.
           }
-          for (const ProgPoint& pp : def_it->second->iter()) {
-            TREX_CHECK(
-              pp.kind == ProgPoint::Kind::Insn,
-              "SSA::compute_from: unexpected ProgPoint kind in reaching defs");
-            const size_t iladdr = pp.il_pc;
-            const SSAVarDefinition def =
-              (program->instructions[iladdr].op.kind == OpKind::FunctionStart)
-                ? SSAVarDefinition::make_value_at_function_start(iladdr, v)
-                : SSAVarDefinition::make_il_instruction(iladdr, v);
-            phi_set.insert(SSAVariable(ssa_vars_insert(def)));
+          else
+          {
+            for (const ProgPoint& pp : def_it->second->iter())
+            {
+              TREX_CHECK(
+                pp.kind == ProgPoint::Kind::Insn,
+                "SSA::compute_from: unexpected ProgPoint kind in reaching defs");
+              const size_t iladdr = pp.il_pc;
+              const SSAVarDefinition def =
+                (program->instructions[iladdr].op.kind == OpKind::FunctionStart)
+                  ? SSAVarDefinition::make_value_at_function_start(iladdr, v)
+                  : SSAVarDefinition::make_il_instruction(iladdr, v);
+              phi_set.insert(SSAVariable(ssa_vars_insert(def)));
+            }
           }
 
           // Wrap as a phi-node; collapse single-element phi to the inner var.

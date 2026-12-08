@@ -74,6 +74,8 @@ struct IdaLiftOptions
 
 struct IdaLiftResult
 {
+  /// The lifted program. **Null when `cancelled` is true** (the lift returns before it builds one),
+  /// so every consumer must check `cancelled` before touching this.
   std::shared_ptr<Program> program;
   ILVariableMap variables;
   std::vector<VariableRow> report;

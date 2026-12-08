@@ -64,7 +64,7 @@ unit tests and the differential gate possible outside IDA.
 | `tools/port_cli.cpp` | Upstream-compatible CLI (`from-ghidra …`), used by the differential gate. |
 | `tests/` | Unit tests (`harness.hpp`), fixtures, and the IDA end-to-end drivers. |
 | `scripts/` | Build, syntax-check and verification scripts. |
-| `third_party/trex/` | Vendored upstream Rust tree (the oracle used by the differential gate). Pinned commit in `third_party/trex/.internal-reference`. |
+| `third_party/trex/` | Vendored upstream Rust tree (the oracle used by the differential gate). The pinned commit is the submodule gitlink; `git submodule status` prints it. |
 
 ## Requirements
 
@@ -361,7 +361,7 @@ together. The deliberate differences:
 
 TRex is by Jay Bosamiya (Microsoft Research), Maverick Woo and Bryan Parno (Carnegie Mellon
 University), BSD 3-Clause licensed (`third_party/trex/LICENSE`); the upstream tree is vendored
-under `third_party/trex/` at the commit recorded in `third_party/trex/.internal-reference` and is used both as
+under `third_party/trex/` at the commit recorded by the submodule gitlink (`git submodule status`) and is used both as
 the reference implementation and as the oracle of the differential gate. See also
 [the artifact repository](https://github.com/secure-foundations/trex-usenix25).
 

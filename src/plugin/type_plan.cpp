@@ -336,9 +336,10 @@ private:
 
       // Per-member extent: the field's own observed size. For the head member that would be the
       // whole aggregate's observed size (it covers the colocated fields too), so its slot extent
-      // is used instead.
+      // is used instead. A field whose offset is not in `colocated_struct_fields` has no resolved
+      // index, so it keeps its slot extent rather than reading some other type's width.
       std::size_t extent = slot_extent;
-      if ( k != 0 && have_canon )
+      if ( k != 0 && have_field_index[k] )
       {
         if ( const std::optional<std::size_t> observed = types_.get(field_index[k]).observed_size() )
           extent = *observed;
