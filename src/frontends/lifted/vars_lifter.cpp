@@ -9,6 +9,8 @@
 // pseudo-space.
 
 #include <cstdint>
+#include <exception>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>

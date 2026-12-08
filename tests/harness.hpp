@@ -10,11 +10,16 @@
 // test fails.
 
 #pragma once
+#include <cstdio>
 #include <cstdlib>
-#include <functional>
 #include <exception>
+#include <functional>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace trex_test {

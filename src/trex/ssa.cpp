@@ -4,6 +4,7 @@
 
 #include <trex/ssa.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdio>
 #include <deque>
