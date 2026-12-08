@@ -32,6 +32,10 @@
 #include <xref.hpp>
 #include <hexrays.hpp>
 
+// pro.h poisons libc names (strcpy, snprintf, getenv, wait, ...) as macros; drop them before any
+// further header is included, or libstdc++ 15's <atomic> declarations are rewritten into errors.
+#include <ida_sdk_macros.hpp>
+
 #include "trex/version.hpp"
 #include "ida_lift_config.hpp"
 #include "ida_lift.hpp"

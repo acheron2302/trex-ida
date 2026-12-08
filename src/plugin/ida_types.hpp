@@ -17,6 +17,9 @@
 
 #include <typeinf.hpp>
 
+// pro.h poisons libc names as macros; drop them before any further header is included.
+#include <ida_sdk_macros.hpp>
+
 #include "type_plan.hpp"
 
 namespace trexida::ida_types

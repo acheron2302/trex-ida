@@ -11,6 +11,9 @@
 
 #include <hexrays.hpp>
 
+// pro.h poisons libc names as macros; drop them before any standard header is included.
+#include <ida_sdk_macros.hpp>
+
 namespace trex {
 inline constexpr mba_maturity_t IDA_LIFT_MATURITY = MMAT_LVARS;
 }

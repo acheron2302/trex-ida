@@ -10,6 +10,9 @@
 #include <funcs.hpp>
 #include <hexrays.hpp>
 
+// pro.h poisons libc names as macros; drop them before the standard headers below.
+#include <ida_sdk_macros.hpp>
+
 #include <functional>
 #include <map>
 #include <memory>

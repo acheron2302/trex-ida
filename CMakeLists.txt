@@ -183,10 +183,10 @@ if(WIN32)
     __NT__ _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_DEPRECATE)
   target_compile_options(trex_ida_settings INTERFACE /W3 /wd4996 /wd4267 /wd4244 /wd4100)
 else()
-  # pro.h needs __UNIX__ for the idaman/ida_local definitions plus exactly one platform macro. The
-  # plugin entry point itself is declared by loader.hpp with default visibility, so hiding
-  # everything else keeps the dynamic symbol table to the one symbol IDA looks up.
-  target_compile_definitions(trex_ida_settings INTERFACE __UNIX__)
+  # Exactly one platform macro: pro.h defines __UNIX__ itself for every non-__NT__ target, so
+  # listing __UNIX__ here as well only duplicates what the SDK already guarantees. The plugin
+  # entry point is declared by loader.hpp with default visibility, so hiding everything else
+  # keeps the dynamic symbol table to the one symbol IDA looks up.
   if(APPLE)
     target_compile_definitions(trex_ida_settings INTERFACE __MAC__)
   else()
@@ -195,7 +195,11 @@ else()
   if(TREX_ARCH STREQUAL "arm64" AND _trex_osx_n LESS 2)
     target_compile_definitions(trex_ida_settings INTERFACE __ARM__)
   endif()
-  target_compile_options(trex_ida_settings INTERFACE -fno-strict-aliasing -fvisibility=hidden)
+  # IDA's printf dialect adds %a for ::ea_t (see the qsnprintf documentation in pro.h), which
+  # GCC's standard format checker reads as double and flags for every address the plugin logs.
+  # msg()/warning() are declared AS_PRINTF, so the checker cannot be taught the extension.
+  target_compile_options(trex_ida_settings INTERFACE
+    -fno-strict-aliasing -fvisibility=hidden -Wno-format)
 endif()
 
 # ------------------------------------------------------------------ targets ---
