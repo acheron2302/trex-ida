@@ -106,6 +106,38 @@ else()
 endif()
 
 # Resolve one architecture's stub library, or empty when this SDK tag does not ship it.
+# Resolve the stub inside one directory: the documented name first, then the other spellings of
+# the same library (IDA 9.5 ships the macOS stub as libida.tbd, others add a version suffix).
+# The SDK puts libidalib next to it; that is a different library and never a match.
+function(trex_stub_file_in_dir dir lib_name out)
+  set(_found "")
+  if(EXISTS "${dir}/${lib_name}")
+    set(_found "${dir}/${lib_name}")
+  else()
+    # The same library under another spelling: IDA 9.5 ships the macOS stub as libida.tbd and some
+    # tags append a version. The SDK also puts libidalib next to it, which is never a match.
+    string(FIND "${lib_name}" "." _dot)
+    math(EXPR _stem_len "${_dot}")
+    string(SUBSTRING "${lib_name}" 0 ${_stem_len} _stem)
+    foreach(_ext dylib tbd so lib)
+      file(GLOB _files "${dir}/${_stem}.${_ext}" "${dir}/${_stem}.${_ext}.*"
+                          "${dir}/${_stem}.*.${_ext}")
+      foreach(_file ${_files})
+        get_filename_component(_name "${_file}" NAME)
+        string(TOLOWER "${_name}" _name)
+        if(NOT _name MATCHES "idalib")
+          if(NOT _found OR _name STRLESS _best)
+            set(_found "${_file}")
+            set(_best "${_name}")
+          endif()
+        endif()
+      endforeach()
+    endforeach()
+  endif()
+  set(${out} "${_found}" PARENT_SCOPE)
+endfunction()
+
+# Resolve one architecture's stub library, empty when the SDK tag does not ship it.
 function(trex_ida_lib_for_arch arch lib_name out)
   set(_found "")
   file(GLOB _entries "${IDA_SDK_SRC_DIR}/lib/*")
@@ -115,17 +147,17 @@ function(trex_ida_lib_for_arch arch lib_name out)
     string(TOLOWER "${_name}" _name)
     list(APPEND _names "${_name}")
   endforeach()
-  # Documented spellings first, matched case-insensitively: the SDK tags differ only in the case
-  # of these directory names (x64_mac_64 / X64_mac_64), which a case-sensitive runner sees and
-  # the case-insensitive macOS volume hides.
+  # Documented spellings first, matched case-insensitively: the tags differ only in the case of
+  # these directory names, which a case-sensitive runner sees and macOS hides.
   foreach(_cand ${arch}_win_64 "${arch}_win_vc_64" ${arch}_mac_64 "${arch}_mac_clang_64"
                ${arch}_linux_64 "${arch}_linux_gcc_64")
     string(TOLOWER "${_cand}" _cand)
     list(FIND _names "${_cand}" _index)
     if(NOT _index EQUAL -1)
       list(GET _entries ${_index} _dir)
-      if(EXISTS "${_dir}/${lib_name}")
-        set(_found "${_dir}/${lib_name}")
+      trex_stub_file_in_dir("${_dir}" "${lib_name}" _file)
+      if(_file)
+        set(_found "${_file}")
         break()
       endif()
     endif()
@@ -135,29 +167,34 @@ function(trex_ida_lib_for_arch arch lib_name out)
     foreach(_entry ${_entries})
       get_filename_component(_name "${_entry}" NAME)
       string(TOLOWER "${_name}" _name)
-      if(_name MATCHES "^${arch}_(win|mac|linux)" AND EXISTS "${_entry}/${lib_name}")
-        set(_found "${_entry}/${lib_name}")
-        break()
+      if(_name MATCHES "^${arch}_(win|mac|linux)")
+        trex_stub_file_in_dir("${_entry}" "${lib_name}" _file)
+        if(_file)
+          set(_found "${_file}")
+          break()
+        endif()
       endif()
     endforeach()
   endif()
   # A tag that ships one multi-architecture stub at the top of lib/ instead of per-architecture
   # directories: take it when lipo confirms the requested architecture is one of its slices.
-  if(NOT _found AND EXISTS "${IDA_SDK_SRC_DIR}/lib/${lib_name}")
-    set(_candidate "${IDA_SDK_SRC_DIR}/lib/${lib_name}")
-    set(_lipo_arch "${arch}")
-    if(arch STREQUAL "x64")
-      set(_lipo_arch "x86_64")
-    endif()
-    if(APPLE)
-      execute_process(COMMAND lipo -archs "${_candidate}"
-                      OUTPUT_VARIABLE _archs OUTPUT_STRIP_TRAILING_WHITESPACE
-                      ERROR_QUIET RESULT_VARIABLE _lipo_rc)
-      if(_lipo_rc EQUAL 0 AND _archs MATCHES "(^| )${_lipo_arch}( |$)")
-        set(_found "${_candidate}")
+  if(NOT _found)
+    trex_stub_file_in_dir("${IDA_SDK_SRC_DIR}/lib" "${lib_name}" _root_file)
+    if(_root_file)
+      set(_lipo_arch "${arch}")
+      if(arch STREQUAL "x64")
+        set(_lipo_arch "x86_64")
       endif()
-    else()
-      set(_found "${_candidate}")
+      if(APPLE)
+        execute_process(COMMAND lipo -archs "${_root_file}"
+                        OUTPUT_VARIABLE _archs OUTPUT_STRIP_TRAILING_WHITESPACE
+                        ERROR_QUIET RESULT_VARIABLE _lipo_rc)
+        if(_lipo_rc EQUAL 0 AND _archs MATCHES "(^| )${_lipo_arch}( |$)")
+          set(_found "${_root_file}")
+        endif()
+      else()
+        set(_found "${_root_file}")
+      endif()
     endif()
   endif()
   set(${out} "${_found}" PARENT_SCOPE)
@@ -202,8 +239,11 @@ if(_trex_osx_n GREATER 1)
   list(REMOVE_DUPLICATES _trex_parts)
   list(LENGTH _trex_parts _trex_part_count)
   if(_trex_part_count EQUAL 1)
-    # One stub serves every architecture: copy it instead of asking lipo to merge one file.
+    # One stub serves every architecture: copy it instead of asking lipo to merge one file. The
+    # copy keeps its own name, which need not be the documented one (libida.tbd on SDK 9.5).
     file(COPY "${_trex_parts}" DESTINATION "${CMAKE_BINARY_DIR}/_ida_universal")
+    get_filename_component(_trex_part_name "${_trex_parts}" NAME)
+    set(_trex_merged "${CMAKE_BINARY_DIR}/_ida_universal/${_trex_part_name}")
   else()
     execute_process(COMMAND lipo -create ${_trex_parts} -output "${_trex_merged}"
                   RESULT_VARIABLE _trex_lipo_rc)
