@@ -21,11 +21,16 @@ import os
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def run(name, cmd, cwd=None, must_pass=True):
+def run(name, cmd, cwd=None, must_pass=True, timeout=3600):
     print("\n" + "=" * 72)
     print("== " + name)
     print("=" * 72)
-    r = subprocess.run(cmd, cwd=cwd or REPO, capture_output=True, text=True)
+    try:
+        r = subprocess.run(cmd, cwd=cwd or REPO, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # A wedged stage must fail the run, not hang the suite.
+        print("-> FAIL (timeout after %ds)" % timeout)
+        return False
     sys.stdout.write(r.stdout[-6000:])
     if r.returncode != 0:
         sys.stdout.write(r.stderr[-4000:])

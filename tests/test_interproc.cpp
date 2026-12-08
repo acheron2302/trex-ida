@@ -137,6 +137,17 @@ TEST(interproc_pipeline_matches_plain_pipeline)
   CHECK_EQ(plain.structural_text, with_pass.pipeline.structural_text);
   CHECK_EQ(plain.c_like_text, with_pass.pipeline.c_like_text);
   CHECK_EQ(plain.colocation_analysis_ran, with_pass.pipeline.colocation_analysis_ran);
+
+  // The caller's stats and the result's copy must agree: the plugin prints the rebase
+  // counters from the caller's copy, so a divergence would hide the final pass' numbers.
+  CHECK_EQ(stats.sites, with_pass.stats.sites);
+  CHECK_EQ(stats.param_binds, with_pass.stats.param_binds);
+  CHECK_EQ(stats.result_binds, with_pass.stats.result_binds);
+  CHECK_EQ(stats.site_groups, with_pass.stats.site_groups);
+  CHECK_EQ(stats.unresolved, with_pass.stats.unresolved);
+  CHECK_EQ(stats.missing_values, with_pass.stats.missing_values);
+  CHECK_EQ(stats.rebase_attempts, with_pass.stats.rebase_attempts);
+  CHECK_EQ(stats.rebase_binds, with_pass.stats.rebase_binds);
 }
 
 // Two call sites of the same callee: the values handed to it at the same argument index share one

@@ -4,7 +4,8 @@ rem without touching the project build.
 rem usage: scripts\check.bat <file.cpp>   (one at a time: /Fo needs a single TU)
 rem Set IDASDK (and IDEVARS for oneAPI) to point at your toolchain; see scripts\buildenv.bat.
 setlocal
-call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
+if not defined VCVARS set "VCVARS=C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
+call "%VCVARS%" >nul || exit /b 1
 if not defined IDEVARS if exist "D:\Intel\oneAPI\setvars.bat" set "IDEVARS=D:\Intel\oneAPI\setvars.bat"
 if defined IDEVARS call "%IDEVARS%" >nul || exit /b 1
 call "%~dp0buildenv.bat" || exit /b 1

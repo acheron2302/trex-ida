@@ -28,25 +28,29 @@ FIXTURE = os.path.join(HERE, "fixture.exe")
 GOLDEN = os.path.join(HERE, "golden")
 
 
-def run_ida(out_dir):
-    for suffix in (".i64", ".id0", ".id1", ".nam", ".til"):
+def run_ida(out_dir, fixture):
+    for suffix in (".i64", ".id0", ".id1", ".id2", ".nam", ".til"):
         stale = FIXTURE + suffix
         if os.path.exists(stale):
-            os.remove(stale)
+            try:
+                os.remove(stale)
+            except OSError:
+                pass
     log = os.path.join(out_dir, "ida.log")
     env = dict(os.environ)
     env["TREXIDA_OUTPUT_DIR"] = out_dir
-    env["TREXIDA_OP"] = "6"  # ARG_LIFT
+    env["TREXIDA_OP"] = "5"  # ARG_LIFT
     # Pin the root to get_last (the first function in the fixture, and the one the golden files
     # were recorded from). Headless IDA has no cursor, so without this the scope would fall back to
     # the entry point and pull in the whole CRT startup tree, which legitimately needs fallbacks.
     env["TREXIDA_PROBE_EA"] = "0x140001000"
     subprocess.run(
-        [IDAT, "-A", "-L" + log, "-S" + os.path.join(HERE, "drive.py"), FIXTURE],
+        [IDAT, "-A", "-L" + log, "-S" + os.path.join(HERE, "drive.py"), fixture],
         env=env,
         cwd=out_dir,
         capture_output=True,
         text=True,
+        timeout=1800,
     )
     with open(log, "r", errors="replace") as f:
         return f.read()
@@ -63,7 +67,12 @@ def main():
             sys.exit("fixture build failed")
 
     out_dir = tempfile.mkdtemp(prefix="trexida-lift-")
-    log = run_ida(out_dir)
+    # The fixture is copied into the run's own directory: the database files next to the
+    # shared fixture belong to whatever IDA session has it open, and a stale database from an
+    # earlier run makes IDA ask to overwrite it (in batch mode: fail).
+    fixture = os.path.join(out_dir, os.path.basename(FIXTURE))
+    shutil.copyfile(FIXTURE, fixture)
+    log = run_ida(out_dir, fixture)
     print(log)
 
     failures = []
@@ -76,7 +85,7 @@ def main():
     check("[trexida] loaded" in log, "plugin loaded")
     check(re.search(r"IL validation: 0 invalid instruction", log) is not None,
           "every emitted IL instruction passes try_confirm_valid")
-    check(re.search(r"0 fallback\(s\)", log) is not None,
+    check(re.search(r"\b0 fallback\(s\)", log) is not None,
           "no instruction fell back to UnderspecifiedOutputModification for the fixture")
 
     produced = sorted(f for f in os.listdir(out_dir) if f.startswith("trex_lift_"))

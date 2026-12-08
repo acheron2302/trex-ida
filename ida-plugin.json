@@ -1,0 +1,34 @@
+{
+  "IDAMetadataDescriptorVersion": 1,
+  "plugin": {
+    "name": "trexida",
+    "entryPoint": "trexida",
+    "version": "1.6.0",
+    "idaVersions": ">=9.2",
+    "platforms": [
+      "windows-x86_64"
+    ],
+    "description": "Reconstructs C types for the variables of a stripped binary from Hex-Rays microcode and writes the recovered structs, unions and pointers back into the IDA database. C++ port of TRex (USENIX Security '25).",
+    "license": "MIT",
+    "categories": [
+      "decompilation"
+    ],
+    "keywords": [
+      "type-reconstruction",
+      "struct-recovery",
+      "decompilation",
+      "hex-rays",
+      "microcode",
+      "trex"
+    ],
+    "urls": {
+      "repository": "https://github.com/acheron2302/trex-ida"
+    },
+    "authors": [
+      {
+        "name": "kishou_yusa",
+        "email": "acheron2302@protonmail.com"
+      }
+    ]
+  }
+}

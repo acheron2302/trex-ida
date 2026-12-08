@@ -1,0 +1,11 @@
+# The plugin repository indexer looks for a file named ida-plugin.json to discover a repository.
+# The file itself must stay in the tree for that; the auto-generated GitHub *source* archive,
+# however, must not ship it: a source archive holds no binary, so an ida-plugin.json inside it
+# describes a plugin that cannot be installed. The release archives carry their own copy.
+ida-plugin.json export-ignore
+
+# The Rust oracle reads the fixtures as Ghidra p-code exports and asserts a "PROGRAM\n"
+# header, so the fixtures have to stay LF even in a checkout that normalizes text files to
+# CRLF. Without this the differential gate panics on Windows.
+tests/fixtures/lifted/*.lifted text eol=lf
+tests/fixtures/lifted/*.vars text eol=lf

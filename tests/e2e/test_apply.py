@@ -1,9 +1,9 @@
-"""Verifies the write-back action (`trexida:apply`) actually changes the database.
+"""Verifies the write-back actually changes the database.
 
-Runs three actions in one IDA session: reconstruct types for all functions (2), apply them to the
-database (4), then dump one function's microcode and lvars (0 = probe). The probe prints each
-lvar's IDA type; if the write-back worked, at least one local variable must now carry a trex-defined
-type (a `t<N>` struct or a pointer to one) instead of a plain `_QWORD`/`_DWORD`.
+Runs one action in one IDA session: reconstruct types for all functions and apply them to the
+database (2). The write-back prints each applied variable's count; if the write-back worked, at
+least one local variable must now carry a trex-defined type (a `t<N>` struct or a pointer to one)
+instead of a plain `_QWORD`/`_DWORD`.
 
     python tests/e2e/test_apply.py            # build fixture if needed
     python tests/e2e/test_apply.py --no-build
@@ -14,6 +14,7 @@ Exit code 0 = the write-back is observable in the database.
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,7 +31,9 @@ def main():
     args = ap.parse_args()
 
     if not args.no_build:
-        subprocess.run(["cmd", "/c", os.path.join(HERE, "build-fixture.bat")], cwd=HERE)
+        r = subprocess.run(["cmd", "/c", os.path.join(HERE, "build-fixture.bat")], cwd=HERE)
+        if r.returncode != 0:
+            sys.exit("fixture build failed")
 
     out_dir = tempfile.mkdtemp(prefix="trexida-apply-")
     for suffix in (".i64", ".id0", ".id1", ".id2", ".nam", ".til"):
@@ -41,18 +44,24 @@ def main():
             except OSError:
                 pass
 
+    # The fixture is copied into the run's own directory: the database files next to the
+    # shared fixture belong to whatever IDA session has it open, and a stale database from an
+    # earlier run makes IDA ask to overwrite it (in batch mode: fail).
+    fixture = os.path.join(out_dir, os.path.basename(FIXTURE))
+    shutil.copyfile(FIXTURE, fixture)
+
     log = os.path.join(out_dir, "ida.log")
     env = dict(os.environ)
     env["TREXIDA_OUTPUT_DIR"] = out_dir
-    env["TREXIDA_OP"] = "2,4"  # infer all, then apply to the database
-    subprocess.run([IDAT, "-A", "-L" + log, "-S" + os.path.join(HERE, "drive.py"), FIXTURE],
-                   env=env, cwd=out_dir, capture_output=True, text=True)
+    env["TREXIDA_OP"] = "2"  # infer all, then apply to the database
+    subprocess.run([IDAT, "-A", "-L" + log, "-S" + os.path.join(HERE, "drive.py"), fixture],
+                   env=env, cwd=out_dir, capture_output=True, text=True, timeout=1800)
 
     # Second session: enumerate the database's user lvar settings (the write-back target).
     check_log = os.path.join(out_dir, "written.log")
     subprocess.run(
-        [IDAT, "-A", "-L" + check_log, "-S" + os.path.join(HERE, "verify_written.py"), FIXTURE],
-        env=env, cwd=out_dir, capture_output=True, text=True)
+        [IDAT, "-A", "-L" + check_log, "-S" + os.path.join(HERE, "verify_written.py"), fixture],
+        env=env, cwd=out_dir, capture_output=True, text=True, timeout=1800)
     with open(check_log, "r", errors="replace") as f:
         written = f.read()
 
@@ -68,9 +77,9 @@ def main():
             failures.append(what)
 
     m = re.search(r"applied inferred types: (\d+) variable\(s\) updated", text)
-    check(m is not None, "apply action reported its result")
+    check(m is not None, "the reconstruction reported its write-back result")
     applied = int(m.group(1)) if m else 0
-    check(applied > 0, "apply action updated %d variable(s)" % applied)
+    check(applied > 0, "the write-back updated %d variable(s)" % applied)
 
     # The database must now store types for variables that had none before.
     m2 = re.search(r"WRITTEN_TOTAL (\d+)", written)

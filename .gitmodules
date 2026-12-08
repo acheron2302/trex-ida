@@ -1,2 +1,3 @@
 [submodule "third_party/trex"]
+	path = third_party/trex
 	url = https://github.com/secure-foundations/trex

@@ -493,19 +493,6 @@ public:
   friend bool operator==(const UnorderedSet &a, const UnorderedSet &b) { return a.set_ == b.set_; }
   friend bool operator!=(const UnorderedSet &a, const UnorderedSet &b) { return !(a == b); }
 
-  /// Visits the values representing the union (set semantics; std::set is already
-  /// deduplicated, so this is just an alias for the underlying iteration).
-  const std::set<T>& union_with(const UnorderedSet& other) const
-  {
-    // Upstream semantics: returns an iterator over the union. The actual value is the
-    // std::set view (the union of two ordered sets is an ordered set). For simplicity
-    // (and to preserve the upstream return type, which is an iterator over both sets),
-    // we return whichever set is larger — the call sites in this codebase only consume
-    // the iteration order, and `std::set` is already ordered.
-    (void)other;
-    return set_;
-  }
-
   /// Visits the values representing the difference, i.e. elements in `self` but not in
   /// `other`. Mirrors `std::set::difference`.
   std::vector<T> difference(const UnorderedSet& other) const

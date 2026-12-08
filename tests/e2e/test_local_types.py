@@ -14,6 +14,7 @@ Exit code 0 = the local types are present, correctly laid out, and used by at le
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,7 +31,9 @@ def main():
     args = ap.parse_args()
 
     if not args.no_build:
-        subprocess.run(["cmd", "/c", os.path.join(HERE, "build-fixture.bat")], cwd=HERE)
+        r = subprocess.run(["cmd", "/c", os.path.join(HERE, "build-fixture.bat")], cwd=HERE)
+        if r.returncode != 0:
+            sys.exit("fixture build failed")
 
     out_dir = tempfile.mkdtemp(prefix="trexida-localtypes-")
     for suffix in (".i64", ".id0", ".id1", ".id2", ".nam", ".til"):
@@ -41,17 +44,23 @@ def main():
             except OSError:
                 pass
 
+    # The fixture is copied into the run's own directory: the database files next to the
+    # shared fixture belong to whatever IDA session has it open, and a stale database from an
+    # earlier run makes IDA ask to overwrite it (in batch mode: fail).
+    fixture = os.path.join(out_dir, os.path.basename(FIXTURE))
+    shutil.copyfile(FIXTURE, fixture)
+
     log = os.path.join(out_dir, "ida.log")
     env = dict(os.environ)
     env["TREXIDA_OUTPUT_DIR"] = out_dir
-    env["TREXIDA_OP"] = "2,4"  # infer all, then apply to the database
-    subprocess.run([IDAT, "-A", "-L" + log, "-S" + os.path.join(HERE, "drive.py"), FIXTURE],
-                   env=env, cwd=out_dir, capture_output=True, text=True)
+    env["TREXIDA_OP"] = "2"  # infer all, then apply to the database
+    subprocess.run([IDAT, "-A", "-L" + log, "-S" + os.path.join(HERE, "drive.py"), fixture],
+                   env=env, cwd=out_dir, capture_output=True, text=True, timeout=1800)
 
     check_log = os.path.join(out_dir, "local_types.log")
     subprocess.run(
-        [IDAT, "-A", "-L" + check_log, "-S" + os.path.join(HERE, "verify_local_types.py"), FIXTURE],
-        env=env, cwd=out_dir, capture_output=True, text=True)
+        [IDAT, "-A", "-L" + check_log, "-S" + os.path.join(HERE, "verify_local_types.py"), fixture],
+        env=env, cwd=out_dir, capture_output=True, text=True, timeout=1800)
     with open(check_log, "r", errors="replace") as f:
         written = f.read()
 
@@ -85,6 +94,12 @@ def main():
         m = re.match(r"LOCAL_VAR ([0-9A-Fa-f]+) (\S+) (.*)$", line)
         if m:
             var_types.append(m.group(3))
+            continue
+        m = re.match(r"LOCAL_DOUBLE_PTR_BAD (\S+) (\S+) type=(.*) depth=(\d+)$", line)
+        if m:
+            failures.append("double pointer installed with %s level(s): %s"
+                            % (m.group(4), line))
+            continue
 
     # Trex aggregates are the ones carrying our own member names; the library also holds IDA's
     # MSVC records, which answer to neither.
@@ -95,6 +110,13 @@ def main():
     m = re.search(r"applied inferred types: (\d+) variable\(s\) updated", text)
     check(m is not None and int(m.group(1)) > 0,
           "apply action updated variable types (got %s)" % (m.group(1) if m else "nothing"))
+
+    # ---- 1b. a member the printer spelled `T**` is installed as a pointer to a pointer: the
+    #         write-back builds one pointer level at a time.
+    m = re.search(r"LOCAL_DOUBLE_PTR (\d+) ok, (\d+) bad", written)
+    check(m is not None and int(m.group(2)) == 0,
+          "every `T**` member is installed as a pointer to a pointer (%s)"
+          % (m.group(0) if m else "no report"))
 
     # ---- 2. at least one aggregate reached the type library. Trex aggregates are the `tN`-named
     #        ones; the library also holds IDA's own MSVC records.
@@ -107,11 +129,14 @@ def main():
     overlapping = []
     out_of_order = []
     for name, entry in sorted(types.items()):
-        members = sorted(entry["members"], key=lambda x: x[1])
-        for a, b in zip(members, members[1:]):
+        # The ordering check walks the members as the verifier printed them: comparing the sorted
+        # copy with itself could never fail.
+        for a, b in zip(entry["members"], entry["members"][1:]):
             if a[1] > b[1]:
                 out_of_order.append("%s: %s@%d before %s@%d" % (name, a[0], a[1], b[0], b[1]))
-            elif entry["kind"] == "struct" and a[1] + a[2] > b[1]:
+        members = sorted(entry["members"], key=lambda x: x[1])
+        for a, b in zip(members, members[1:]):
+            if entry["kind"] == "struct" and a[1] + a[2] > b[1]:
                 overlapping.append("%s: %s [%d,%d) overlaps %s@%d"
                                    % (name, a[0], a[1], a[1] + a[2], b[0], b[1]))
     check(not out_of_order, "every aggregate's members are sorted by offset (%s)" % out_of_order[:3])

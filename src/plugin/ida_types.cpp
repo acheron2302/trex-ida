@@ -199,11 +199,18 @@ bool resolve_spelling(til_t *til, const TypePlan &plan, const std::string &spell
     }
     if ( !resolved )
       pointee = tinfo_t(BTF_VOID);
+    // `tinfo_t::create_ptr` *replaces* the type it is called on, so the pointer levels must be
+    // built one at a time: creating every level on the same object would leave a single pointer
+    // behind and install `T*` for a `T**`.
+    tinfo_t cur = pointee;
     for ( std::size_t i = 0; i < stars; ++i )
     {
-      if ( !out->create_ptr(pointee) )
+      tinfo_t next;
+      if ( !next.create_ptr(cur) )
         return false;
+      cur = next;
     }
+    *out = cur;
     return true;
   }
 
@@ -314,6 +321,14 @@ EmitStats emit_local_types(til_t *til, const TypePlan &plan)
     return stats;
 
   begin_type_updating(UTP_STRUCT);
+
+  // The kernel stays in the type-updating state until end_type_updating() is called, so an
+  // exception escaping this function (a failed allocation, a copy that throws) would leave IDA in
+  // that state for the rest of the session. The guard closes it on every exit path.
+  struct TypeUpdatingGuard
+  {
+    ~TypeUpdatingGuard() { end_type_updating(UTP_STRUCT); }
+  } type_updating_guard;
 
   // 1. Every aggregate exists (even if only as an empty forward declaration) before any member is
   //    added, so a reference from one type to another always resolves and a cycle terminates.
@@ -512,7 +527,6 @@ EmitStats emit_local_types(til_t *til, const TypePlan &plan)
     }
   }
 
-  end_type_updating(UTP_STRUCT);
   return stats;
 }
 

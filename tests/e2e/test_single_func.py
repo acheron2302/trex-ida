@@ -1,19 +1,18 @@
-"""Verifies the single-function deep scan (run arg 8) and the headless fallback for the types
-window (run arg 9).
+"""Verifies the single-function deep scan (run arg 7).
 
-The fixture has `main` calling `get_last`, `sum_pairs` and `union_read`; arg 8 must walk the call
-tree and report a scope with at least those functions plus `main`. Arg 9 must degrade gracefully
-in headless IDA (no Qt), logging the not-available line instead of failing.
+The fixture has `main` calling `get_last`, `sum_pairs` and `union_read`; arg 7 must walk the call
+tree and report a scope with at least those functions plus `main`.
 
     python tests/e2e/test_single_func.py            # build fixture if needed
     python tests/e2e/test_single_func.py --no-build
 
-Exit code 0 = the deep scan reached the callees AND the types-window fallback is graceful.
+Exit code 0 = the deep scan reached the callees.
 """
 
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,7 +29,9 @@ def main():
     args = ap.parse_args()
 
     if not args.no_build:
-        subprocess.run(["cmd", "/c", os.path.join(HERE, "build-fixture.bat")], cwd=HERE)
+        r = subprocess.run(["cmd", "/c", os.path.join(HERE, "build-fixture.bat")], cwd=HERE)
+        if r.returncode != 0:
+            sys.exit("fixture build failed")
 
     out_dir = tempfile.mkdtemp(prefix="trexida-single-func-")
     for suffix in (".i64", ".id0", ".id1", ".id2", ".nam", ".til"):
@@ -41,12 +42,18 @@ def main():
             except OSError:
                 pass
 
+    # The fixture is copied into the run's own directory: the database files next to the
+    # shared fixture belong to whatever IDA session has it open, and a stale database from an
+    # earlier run makes IDA ask to overwrite it (in batch mode: fail).
+    fixture = os.path.join(out_dir, os.path.basename(FIXTURE))
+    shutil.copyfile(FIXTURE, fixture)
+
     log = os.path.join(out_dir, "ida.log")
     env = dict(os.environ)
     env["TREXIDA_OUTPUT_DIR"] = out_dir
-    env["TREXIDA_OP"] = "8,9"  # deep scan on current function, then types window
-    subprocess.run([IDAT, "-A", "-L" + log, "-S" + os.path.join(HERE, "drive.py"), FIXTURE],
-                   env=env, cwd=out_dir, capture_output=True, text=True)
+    env["TREXIDA_OP"] = "7"  # deep scan on current function
+    subprocess.run([IDAT, "-A", "-L" + log, "-S" + os.path.join(HERE, "drive.py"), fixture],
+                   env=env, cwd=out_dir, capture_output=True, text=True, timeout=1800)
 
     with open(log, "r", errors="replace") as f:
         text = f.read()
@@ -68,7 +75,7 @@ def main():
         check(count >= 2, "deep-scan call tree has %d function(s) (root=%s, expected >= 2)" % (count, root))
 
     # The same run also prints the scope summary (run_inference logs "scope: %d function(s), ...")
-    # at least once when the inference actually runs; with arg 8 that is the deep scan itself.
+    # at least once when the inference actually runs; with arg 7 that is the deep scan itself.
     scope_m = re.search(r"scope: (\d+) function\(s\)", text)
     check(scope_m is not None, "scope: function count line emitted")
     if scope_m is not None:
@@ -107,15 +114,10 @@ def main():
         agg_m = re.search(r"struct\s+t\d+\s*\{", c_text)
         check(agg_m is not None, ".trex.c contains at least one `struct t<N> {` definition")
 
-    # 4. arg 9 (types window) degrades gracefully when headless: not-available line is logged,
-    # no stack trace, plugin returns true (the test session exits cleanly).
-    check("types window: not available in this build" in text,
-          "arg 9 logged the not-available line instead of failing")
-
     if failures:
         print("\n%d assertion(s) failed" % len(failures))
         sys.exit(1)
-    print("\ndeep-scan + headless-window verification passed")
+    print("\ndeep-scan verification passed")
 
 
 if __name__ == "__main__":

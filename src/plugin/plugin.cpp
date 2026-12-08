@@ -34,7 +34,6 @@
 #include "trex/version.hpp"
 #include "ida_lift_config.hpp"
 #include "ida_lift.hpp"
-#include "trex_window.hpp"
 
 #include "ida_types.hpp"
 #include "type_plan.hpp"
@@ -57,19 +56,20 @@ bool idaapi trexida_run(size_t arg);
 
 namespace {
 
-// run() argument values (also used by ida_idaapi.load_and_run_plugin).
+/// run() argument values (also used by ida_idaapi.load_and_run_plugin).
+///
+/// The three reconstruction scopes apply the inferred types to the database themselves, so there
+/// is no separate "apply" action: the numbers are contiguous 0..7 and never change meaning.
 enum run_arg_t
 {
   ARG_PROBE = 0,
   ARG_INFER_CURRENT = 1,
   ARG_INFER_ALL = 2,
   ARG_SHOW = 3,
-  ARG_APPLY = 4,
-  ARG_EXPORT = 5,
-  ARG_LIFT = 6,
-  ARG_INTERPROC = 7,
-  ARG_INFER_CURRENT_DEEP = 8,
-  ARG_TYPES_WINDOW = 9,
+  ARG_EXPORT = 4,
+  ARG_LIFT = 5,
+  ARG_INTERPROC = 6,
+  ARG_INFER_CURRENT_DEEP = 7,
 };
 /// Inter-procedural type propagation: joins the types of variables linked by a direct call with
 /// those of the callee's parameters/returned value, aggregating across call sites (upstream paper,
@@ -318,30 +318,33 @@ std::vector<func_t *> current_scope_functions()
 {
   std::vector<func_t *> out;
   func_t *pfn = current_function();
-  if ( pfn != nullptr )
-    out.push_back(pfn);
+  if ( pfn == nullptr )
+    return out;
+  out.push_back(pfn);
 
-  // Direct callees, walked from the function's instructions (an instruction-level code reference to
-  // a function start). Bounded so a menu run stays as short as it was: the decompiler cost is per
-  // function, and these are the functions a call from here can propagate through.
+  // Direct callees, walked from the function's own instructions (an instruction-level code
+  // reference to a function start). Only the root's own references are walked: a walk that
+  // follows the callees' references too is transitive, and that is what the deep scan is for.
+  // Bounded so a menu run stays as short as it was: the decompiler cost is per function, and
+  // these are the functions a call from here can propagate through.
   const size_t kMaxScopeFunctions = 32;
   std::set<ea_t> seen;
-  for ( func_t *f : out )
-    seen.insert(f->start_ea);
-  for ( size_t i = 0; i < out.size() && out.size() < kMaxScopeFunctions; ++i )
+  seen.insert(pfn->start_ea);
+  func_item_iterator_t it(pfn);
+  for ( bool ok = it.first(); ok && out.size() < kMaxScopeFunctions; ok = it.next_head() )
   {
-    func_item_iterator_t it(out[i]);
-    for ( bool ok = it.first(); ok && out.size() < kMaxScopeFunctions; ok = it.next_head() )
+    if ( !transfers_to_other_function(it.current(), pfn) )
+      continue;
+    for ( ea_t ref = get_first_fcref_from(it.current()); ref != BADADDR;
+          ref = get_next_fcref_from(it.current(), ref) )
     {
-      if ( !transfers_to_other_function(it.current(), out[i]) )
-        continue;
-      for ( ea_t ref = get_first_fcref_from(it.current()); ref != BADADDR;
-            ref = get_next_fcref_from(it.current(), ref) )
-      {
-        func_t *callee = get_func(ref);
-        if ( callee != nullptr && callee->size() > 0 && seen.insert(callee->start_ea).second )
-          out.push_back(callee);
-      }
+      // The cap is checked before every push: one instruction with many code references must
+      // not push past it.
+      if ( out.size() >= kMaxScopeFunctions )
+        break;
+      func_t *callee = get_func(ref);
+      if ( callee != nullptr && callee->size() > 0 && seen.insert(callee->start_ea).second )
+        out.push_back(callee);
     }
   }
   return out;
@@ -427,6 +430,33 @@ void run_lift(const std::vector<func_t *> &functions, bool print_il)
 
   trex::ida::IdaLiftResult res = trex::ida::lift_microcode(options);
 
+  // The lift's own diagnostics: the cancellation note and one line per function whose microcode
+  // could not be generated. Without them a run that reports "N failed" names no function.
+  if ( !res.log_text.empty() )
+    msg("%s", res.log_text.c_str());
+
+  // A cancelled run has no program: the lift returned before it built one.
+  if ( res.cancelled )
+  {
+    msg("[trexida] lift cancelled\n");
+    return;
+  }
+
+  // Validate every instruction with the ported IL validator. The count belongs in the summary
+  // file, so it has to be known before the summary is written.
+  int invalid = 0;
+  for ( const trex::Instruction &ins : res.program->instructions )
+  {
+    std::optional<std::string> err = ins.try_confirm_valid();
+    if ( err.has_value() )
+    {
+      if ( invalid < 10 )
+        msg("[trexida] INVALID IL: %s\n", err->c_str());
+      ++invalid;
+    }
+  }
+  msg("[trexida] IL validation: %d invalid instruction(s)\n", invalid);
+
   // Golden-file support: $TREXIDA_OUTPUT_DIR makes this action write its dump to files.
   qstring out_dir;
   const bool to_files = qgetenv("TREXIDA_OUTPUT_DIR", &out_dir) && !out_dir.empty();
@@ -442,7 +472,7 @@ void run_lift(const std::vector<func_t *> &functions, bool print_il)
               res.functions_failed,
               (int)res.program->instructions.size(),
               res.fallback_instructions,
-              0);
+              invalid);
     summary += line;
     for ( const auto &kv : res.fallback_histogram )
     {
@@ -497,20 +527,6 @@ void run_lift(const std::vector<func_t *> &functions, bool print_il)
       (int)res.variables.varmap.size(),
       (int)res.report.size());
 
-  // Validate every instruction with the ported IL validator.
-  int invalid = 0;
-  for ( const trex::Instruction &ins : res.program->instructions )
-  {
-    std::optional<std::string> err = ins.try_confirm_valid();
-    if ( err.has_value() )
-    {
-      if ( invalid < 10 )
-        msg("[trexida] INVALID IL: %s\n", err->c_str());
-      ++invalid;
-    }
-  }
-  msg("[trexida] IL validation: %d invalid instruction(s)\n", invalid);
-
   // Variable/base-type report.
   const size_t row_limit = 40;
   for ( size_t i = 0; i < res.report.size() && i < row_limit; ++i )
@@ -542,7 +558,8 @@ void run_lift(const std::vector<func_t *> &functions, bool print_il)
 //--------------------------------------------------------------------------
 #if TREX_HAVE_INFERENCE
 
-/// Everything the last run produced, kept for the show/export/apply actions.
+/// Everything the last run produced, kept for the show/export actions and for the write-back
+/// the reconstruction actions perform.
 struct LastRun
 {
   bool valid = false;
@@ -562,59 +579,6 @@ LastRun &last_run()
 {
   static LastRun run;
   return run;
-}
-
-/// Build a `trex::ui::WindowModel` from the last inference. Aggregates come from the same plan
-/// `run_apply()` installs, so the window and the database can never disagree about an offset or a
-/// member's width. The variable-uses list joins each variable's type name with the function/ea it
-/// lives in (same shape `run_apply()` parses).
-trex::ui::WindowModel build_window_model(const LastRun &run)
-{
-  trex::ui::WindowModel m;
-  if ( !run.valid || !run.types.has_value() )
-    return m;
-
-  trex::PrintableCTypes<trex::ExternalVariable> printer(*run.types);
-  const size_t pointer_size = run.structured_types && run.structured_types->ssa
-                                ? run.structured_types->ssa->program->pointer_size
-                                : 8;
-  const trexida::plan::TypePlan plan = trexida::plan::build_plan(*run.types, printer, pointer_size);
-
-  for ( const trexida::plan::PlannedAggregate &a : plan.aggregates )
-  {
-    trex::ui::StructInfo si;
-    si.kind = a.is_union ? "union" : "struct";
-    si.name = a.name;
-    for ( const trexida::plan::PlannedMember &pm : a.members )
-    {
-      trex::ui::MemberRow row;
-      row.type = pm.type_spelling;
-      row.name = pm.name;
-      row.offset = pm.offset;
-      row.extent = pm.extent;
-      row.is_gap = pm.is_gap;
-      si.members.push_back(std::move(row));
-    }
-    si.member_count = si.members.size();
-    if ( a.size_known )
-      si.size = a.size;
-    m.structs.push_back(std::move(si));
-  }
-
-  for ( const trexida::plan::PlannedVariable &pv : plan.variable_types )
-  {
-    trex::ui::VarUse vu;
-    vu.type_name = pv.spelling;
-
-    const trex::ida::VariableKey key = trex::ida::split_variable_key(pv.name);
-    if ( !key.valid )
-      continue;
-    vu.lvar = key.lvar;
-    vu.func = key.func;
-    vu.ea_hex = key.ea_hex;
-    m.uses.push_back(std::move(vu));
-  }
-  return m;
 }
 
 std::string hex8(ea_t ea)
@@ -750,7 +714,9 @@ void export_run(const LastRun &run)
   write_text_file(base + ".trex.vars.tsv", run.report_tsv);
 }
 
-void run_inference(const std::vector<func_t *> &functions)
+/// Run the inference over the given functions. Returns true when a fresh result is available
+/// (and can therefore be applied to the database), false when the run was empty or cancelled.
+bool run_inference(const std::vector<func_t *> &functions)
 {
   configure_rounding_from_env();
   // Partial STL layouts must survive whole-type joins; the core keeps the upstream positional
@@ -760,7 +726,7 @@ void run_inference(const std::vector<func_t *> &functions)
   if ( functions.empty() )
   {
     msg("[trexida] no function in scope\n");
-    return;
+    return false;
   }
 
   qstring out_dir;
@@ -778,6 +744,20 @@ void run_inference(const std::vector<func_t *> &functions)
   if ( gui )
     show_wait_box("TRex: lifting %d function(s), %llu bytes of code...\n(press Cancel to abort)",
                   (int)functions.size(), (unsigned long long)code_bytes);
+
+  // The wait box has to be closed on *every* exit path, including an exception: `trexida_run`
+  // catches it and never closes the box, which would leave the GUI with a wait box that nobody
+  // can dismiss.
+  struct WaitBoxGuard
+  {
+    bool shown = false;
+    ~WaitBoxGuard()
+    {
+      if ( shown )
+        hide_wait_box();
+    }
+  } wait_box;
+  wait_box.shown = gui;
 
   trex::log::set_sink(&ida_log_sink);
 
@@ -814,6 +794,21 @@ void run_inference(const std::vector<func_t *> &functions)
   trex::ida::IdaLiftResult lifted = trex::ida::lift_microcode(options);
   const double lift_total = std::chrono::duration<double>(
     std::chrono::steady_clock::now() - t_start).count();
+
+  // The lift's own diagnostics: the cancellation note and one line per function whose microcode
+  // could not be generated. Without them a run that reports "N failed" names no function.
+  if ( !lifted.log_text.empty() )
+    msg("%s", lifted.log_text.c_str());
+
+  // A cancelled run has no program: the lift returned before it built one, so nothing below may
+  // touch `lifted.program`.
+  if ( lifted.cancelled )
+  {
+    trex::log::reset_sink();
+    warning("TRex: cancelled; nothing was inferred");
+    return false;
+  }
+
   msg("[trexida] lifted %d/%d function(s) in %.1fs (microcode %.1fs + frontend %.1fs; "
       "%d instruction(s), %d fallback(s))\n",
       lifted.functions_lifted,
@@ -823,15 +818,6 @@ void run_inference(const std::vector<func_t *> &functions)
       lifted.lifting_seconds,
       (int)lifted.program->instructions.size(),
       lifted.fallback_instructions);
-
-  if ( lifted.cancelled )
-  {
-    trex::log::reset_sink();
-    if ( gui )
-      hide_wait_box();
-    warning("TRex: cancelled; nothing was inferred");
-    return;
-  }
 
   if ( gui )
     replace_wait_box("TRex: inferring types (%d function(s), %d instructions)...\n"
@@ -936,7 +922,12 @@ void run_inference(const std::vector<func_t *> &functions)
       run.fallbacks,
       (int)lifted.report.size());
 
-  export_run(run);
+  // The export writes `<db>.trex.*` next to the database when TREXIDA_OUTPUT_DIR is unset, so a
+  // plain reconstruction would drop files into the user's database directory without being asked
+  // to. Only the headless runs (the ones that set the output directory) and the Export action
+  // write files.
+  if ( headless )
+    export_run(run);
 
   {
     // The lift returns one (reason, count) pair per function; aggregate before printing.
@@ -950,11 +941,7 @@ void run_inference(const std::vector<func_t *> &functions)
   if ( !headless )
     msg("%s\n", run.c_like_text.c_str());
 
-  if ( !headless && is_idaq() )
-    hide_wait_box();
-
-  // Refresh the types window if it is open (or leave it untouched if it has not been shown).
-  trex::ui::update_types_window(build_window_model(run));
+  return true;
 }
 
 /// Install the inferred types into the database: create them in the local type library and apply
@@ -1164,7 +1151,7 @@ struct trex_action_handler_t : public action_handler_t
   }
 };
 
-enum { NUM_ACTIONS = 10 };
+enum { NUM_ACTIONS = 8 };
 
 /// The operations the plugin offers, in the order they are listed in the menu/chooser. Single
 /// source of truth: `init()` registers one action per entry, and the modal chooser (shown when
@@ -1179,29 +1166,24 @@ struct trex_op_t
 };
 
 const std::array<trex_op_t, NUM_ACTIONS> kTrexOps = { {
-  { "trexida:infer_current", "TRex: reconstruct types (current function)",
-    "Reconstruct types (current function)",
-    "Run TRex type reconstruction on the function under the cursor", ARG_INFER_CURRENT },
-  { "trexida:infer_current_deep", "TRex: reconstruct types (current function + call tree)",
-    "Reconstruct types (function + call tree)",
-    "Run TRex on the function under the cursor and every function it transitively calls, so types "
-    "propagate through nested calls", ARG_INFER_CURRENT_DEEP },
-  { "trexida:infer_all", "TRex: reconstruct types (all functions)",
-    "Reconstruct types (all functions)",
-    "Run TRex type reconstruction on every function in the database", ARG_INFER_ALL },
-  { "trexida:apply", "TRex: apply inferred types to database",
-    "Apply inferred types to database",
-    "Create the inferred types in the local type library and apply them to variables", ARG_APPLY },
+  { "trexida:infer_current", "TRex: reconstruct & apply types (current function)",
+    "Reconstruct & apply (current function)",
+    "Run TRex type reconstruction on the function under the cursor and write the inferred types "
+    "into the database", ARG_INFER_CURRENT },
+  { "trexida:infer_current_deep", "TRex: reconstruct & apply types (current function + call tree)",
+    "Reconstruct & apply (function + call tree)",
+    "Run TRex on the function under the cursor and every function it transitively calls, then "
+    "write the inferred types into the database", ARG_INFER_CURRENT_DEEP },
+  { "trexida:infer_all", "TRex: reconstruct & apply types (all functions)",
+    "Reconstruct & apply (all functions)",
+    "Run TRex type reconstruction on every function in the database and write the inferred types "
+    "into the database", ARG_INFER_ALL },
   { "trexida:show", "TRex: show last type reconstruction",
     "Show last type reconstruction",
     "Show the last reconstruction result (structural, C-like, variable report)", ARG_SHOW },
   { "trexida:export", "TRex: export last results to files",
     "Export last results to files",
     "Write the last results to <base>.trex.structural, .trex.c and .trex.vars.tsv", ARG_EXPORT },
-  { "trexida:window", "TRex: open types window",
-    "Open types window",
-    "Qt window: list of reconstructed structs, their definition, the variables of each type, plus "
-    "copy/apply/export", ARG_TYPES_WINDOW },
   { "trexida:interproc", "TRex: toggle inter-procedural propagation",
     "Toggle inter-procedural propagation",
     "Join types across call sites (callee parameters and returned values) or restore per-function "
@@ -1250,12 +1232,10 @@ trex_action_handler_t &handler_for(size_t arg)
     trex_action_handler_t(ARG_INFER_CURRENT),
     trex_action_handler_t(ARG_INFER_ALL),
     trex_action_handler_t(ARG_SHOW),
-    trex_action_handler_t(ARG_APPLY),
     trex_action_handler_t(ARG_EXPORT),
     trex_action_handler_t(ARG_LIFT),
     trex_action_handler_t(ARG_INTERPROC),
     trex_action_handler_t(ARG_INFER_CURRENT_DEEP),
-    trex_action_handler_t(ARG_TYPES_WINDOW),
   };
   return arg < NUM_ACTIONS ? handlers[arg] : handlers[ARG_PROBE];
 }
@@ -1288,21 +1268,6 @@ struct popup_listener_t : public event_listener_t
 popup_listener_t g_popup_listener;
 
 } // namespace
-#if !TREX_HAVE_QT
-// Qt-less builds (default in CI): the types window is not compiled. The stubs keep the menu /
-// action wiring callable from `run(arg)` and let the headless arg-9 path print a graceful
-// "not available" line instead of failing.
-namespace trex::ui
-{
-bool qt_available() { return false; }
-void show_types_window(const WindowModel & /*model*/, const WindowCallbacks & /*cbs*/)
-{
-  msg("[trexida] types window: not available in this build (built without Qt)\n");
-}
-void update_types_window(const WindowModel & /*model*/) {}
-void release_types_window() {}
-} // namespace trex::ui
-#endif
 
 
 bool idaapi trexida_run(size_t arg)
@@ -1320,7 +1285,8 @@ bool idaapi trexida_run(size_t arg)
         return true;
 #if TREX_HAVE_INFERENCE
       case ARG_INFER_CURRENT:
-        run_inference(current_scope_functions());
+        if ( run_inference(current_scope_functions()) )
+          run_apply();
         return true;
       case ARG_INFER_CURRENT_DEEP:
       {
@@ -1330,11 +1296,13 @@ bool idaapi trexida_run(size_t arg)
           msg("[trexida] no function in scope\n");
           return true;
         }
-        run_inference(deep_scope_functions(root));
+        if ( run_inference(deep_scope_functions(root)) )
+          run_apply();
         return true;
       }
       case ARG_INFER_ALL:
-        run_inference(all_scope_functions());
+        if ( run_inference(all_scope_functions()) )
+          run_apply();
         return true;
       case ARG_SHOW:
         show_last_run();
@@ -1347,30 +1315,11 @@ bool idaapi trexida_run(size_t arg)
         }
         export_run(last_run());
         return true;
-      case ARG_APPLY:
-        run_apply();
-        return true;
       case ARG_INTERPROC:
         g_interproc = !g_interproc;
         msg("[trexida] inter-procedural propagation: %s (takes effect on the next reconstruction)\n",
             g_interproc ? "on" : "off");
         return true;
-      case ARG_TYPES_WINDOW:
-      {
-        if ( !trex::ui::qt_available() )
-        {
-          msg("[trexida] types window: not available in this build (built without Qt)\n");
-          return true;
-        }
-        trex::ui::WindowModel model = build_window_model(last_run());
-        trex::ui::WindowCallbacks cbs;
-        cbs.rescan_current_deep = []() { trexida_run(ARG_INFER_CURRENT_DEEP); };
-        cbs.rescan_all          = []() { trexida_run(ARG_INFER_ALL); };
-        cbs.apply               = []() { trexida_run(ARG_APPLY); };
-        cbs.export_files        = []() { trexida_run(ARG_EXPORT); };
-        trex::ui::show_types_window(model, cbs);
-        return true;
-      }
 #endif
       default:
         msg("[trexida] run(arg=%d) is not implemented yet\n", (int)arg);
@@ -1492,7 +1441,6 @@ static plugmod_t *idaapi init()
 static void idaapi term()
 {
   unhook_event_listener(HT_UI, &g_popup_listener);
-  trex::ui::release_types_window();
   delete_menu(kTrexMenuName);
   term_hexrays_plugin();
 }
@@ -1500,7 +1448,7 @@ static void idaapi term()
 static bool idaapi run(size_t arg)
 {
   // The plugin's own "Edit/Plugins" entry can only pass 0. Show the operation chooser so the
-  // user gets every action (reconstruction, apply, copy, export, diagnostics) at the same
+  // user gets every action (reconstruction, show, export, diagnostics) at the same
   // surface, not just one. Batch mode keeps the raw meaning of `run(0)` = probe, since no
   // dialog or menu is available there.
   if ( arg == ARG_PROBE && is_idaq() )

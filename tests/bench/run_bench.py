@@ -56,7 +56,7 @@ FIXTURES = {
         "exe": os.path.join(BUILD, "stripped", "hard_structures_o2.exe"),
         "debug_exe": os.path.join(BUILD, "debug", "hard_structures_o2.exe"),
         "debug_pdb": os.path.join(BUILD, "debug", "hard_structures_o2.pdb"),
-        "op": "8",
+        "op": "7",
         "probe": "bench_entry",
         "params": [
             ("use_inner", 0, "Inner"),
@@ -74,7 +74,7 @@ FIXTURES = {
         "exe": os.path.join(BUILD, "stripped", "hard_structures_od.exe"),
         "debug_exe": os.path.join(BUILD, "debug", "hard_structures_od.exe"),
         "debug_pdb": os.path.join(BUILD, "debug", "hard_structures_od.pdb"),
-        "op": "8",
+        "op": "7",
         "probe": "bench_entry",
         "params": [
             ("use_inner", 0, "Inner"),

@@ -19,9 +19,15 @@ CPP_CLI = os.path.join(REPO, "build-icx", "trex_port_cli.exe")
 TMP = os.path.join(REPO, "build-icx", "diff")
 
 
-def sh(cmd, cwd=None, env=None):
+def sh(cmd, cwd=None, env=None, timeout=600):
+    """Run a command. A hung oracle must fail the gate, not block it forever."""
     print("+ " + " ".join(cmd))
-    return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
+    try:
+        return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True,
+                              timeout=timeout)
+    except subprocess.TimeoutExpired:
+        print("TIMEOUT after %ds: %s" % (timeout, " ".join(cmd)), file=sys.stderr)
+        sys.exit(1)
 
 
 def dot_semantics(text):
@@ -122,7 +128,13 @@ def main():
                 open(rust_struct, "r", errors="replace").read(),
                 open(cpp_struct, "r", errors="replace").read(),
                 failures)
-        if os.path.exists(rust_dot) and os.path.exists(cpp_dot):
+        # Both dumps must exist: a side that stops writing its .dot file would otherwise pass
+        # the gate silently.
+        missing = [p for p in (rust_dot, cpp_dot) if not os.path.exists(p)]
+        if missing:
+            failures.append(stem + " graphviz (dump missing)")
+            print("  MISSING:   %s" % ", ".join(os.path.basename(p) for p in missing))
+        else:
             compare(stem + " graphviz (nodes+edges)",
                     repr(dot_semantics(open(rust_dot, "r", errors="replace").read())),
                     repr(dot_semantics(open(cpp_dot, "r", errors="replace").read())),

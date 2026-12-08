@@ -206,13 +206,26 @@ public:
       if ( ctype.kind != CType::Kind::Struct && ctype.kind != CType::Kind::Union )
         continue;
 
-      // A CType can exist without an owning index. A union that is also an array element is stored
-      // under its own name *and* as the element of `T[]`, but the printer names its index `T[]`, so
-      // the bare name never gets one. Planning it from the CType alone still gives the array a real
-      // element type; only the per-member observed sizes are lost, and those fall back to the slot.
+      // A CType can exist without an owning index. The printer names the *array* `T[]` and the
+      // element struct `T`, so the element's own name never gets an index: the array's index
+      // owns it. The element's co-located fields are the array's index', so reading them from
+      // there gives every member the width of the type that really sits at its offset.
       const Index *found = names_.find(name);
-      const bool have_canon = found != nullptr;
-      const Index canon = have_canon ? types_.get_canonical_index(*found) : Index();
+      bool have_canon = found != nullptr;
+      Index canon;
+      if ( have_canon )
+      {
+        canon = types_.get_canonical_index(*found);
+      }
+      else
+      {
+        const Index *array = names_.find(name + "[]");
+        if ( array != nullptr )
+        {
+          canon = types_.get_canonical_index(*array);
+          have_canon = true;
+        }
+      }
 
       PlannedAggregate agg;
       agg.name = name;
@@ -271,19 +284,25 @@ private:
     if ( fields.empty() )
       return;
 
-    // `struct_fields[0]` is the aggregate's own (offset 0) head type; `struct_fields[k + 1]`
-    // corresponds to the k-th entry of `colocated_struct_fields` (c_type_printer.cpp:449-465).
+    // `struct_fields[0]` is the aggregate's own (offset 0) head type; the remaining entries are the
+    // co-located fields, *by offset*. The printer drops self-referential fields from
+    // `struct_fields` (c_type_printer.cpp:449-465), so the two lists are not the same length and a
+    // positional mapping would read every member after a dropped field from the wrong type.
     // Without an owning index there is no structural type to read them from, and every member falls
     // back to its slot below.
     std::vector<Index> field_index(fields.size());
+    std::vector<bool> have_field_index(fields.size(), false);
     if ( have_canon )
     {
-      std::size_t k = 1;
-      for ( const auto &kv : types_.get(canon).colocated_struct_fields )
+      const auto &colocated = types_.get(canon).colocated_struct_fields;
+      for ( std::size_t k = 1; k < fields.size(); ++k )
       {
-        if ( k < fields.size() )
-          field_index[k] = types_.get_canonical_index(kv.second);
-        ++k;
+        const auto it = colocated.find(fields[k].first);
+        if ( it != colocated.end() )
+        {
+          field_index[k] = types_.get_canonical_index(it->second);
+          have_field_index[k] = true;
+        }
       }
     }
 

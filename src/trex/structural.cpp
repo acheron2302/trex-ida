@@ -646,6 +646,7 @@ std::optional<StructuralType> StructuralType::join(StructuralType other,
       }
 
       size_t i = 0, j = 0;
+      bool inconsistent = false;
       while ( i < this_v.size() && j < other_v.size() )
       {
         if ( this_v[i].first == other_v[j].first )
@@ -672,16 +673,23 @@ std::optional<StructuralType> StructuralType::join(StructuralType other,
                      {});
           log::trace("Incosistent struct joining",
                      { { "other", std::string("...") }, { "self", std::string("...") } });
-          // `colocated_struct_fields` was swapped out above; leaving it empty
-          // matches upstream's "Ignoring both sides of struct fields entirely".
-          return std::nullopt;
+          inconsistent = true;
+          break;
         }
       }
 
-      TREX_CHECK(colocated_struct_fields.empty() && !this_v.empty(),
-                 "StructuralType::join: join_colocated invariant broken");
-      for ( auto &p : this_v )
-        colocated_struct_fields.emplace(p.first, p.second);
+      // On the inconsistent path both sides' fields are ignored: `colocated_struct_fields` was
+      // swapped out above and stays empty, which is what upstream's "Ignoring both sides of
+      // struct fields entirely" does. The join itself still merges the rest of the type (the
+      // `observed_array` merge below), so the early return upstream's inner call had is not
+      // reproduced here.
+      if ( !inconsistent )
+      {
+        TREX_CHECK(colocated_struct_fields.empty() && !this_v.empty(),
+                   "StructuralType::join: join_colocated invariant broken");
+        for ( auto &p : this_v )
+          colocated_struct_fields.emplace(p.first, p.second);
+      }
     }
   }
 

@@ -240,7 +240,9 @@ SSA::compute_from(std::shared_ptr<const Program> program)
                 { "ins", program->instructions[il_pc].debug_string() } });
             phi_set.insert(SSAVariable(ssa_vars_insert(
               SSAVarDefinition::make_value_at_function_start(fn_start_pc, v))));
-            continue;
+            // No `continue` here: the phi is collapsed below like any other, so this input
+            // still gets an entry in `ins_inputs[il_pc]`. Skipping it would shift every
+            // following input by one.
           }
           for (const ProgPoint& pp : def_it->second->iter()) {
             TREX_CHECK(
@@ -292,6 +294,12 @@ SSA::compute_from(std::shared_ptr<const Program> program)
           ins_inputs[il_pc].push_back(v);
         }
       }
+
+      // Every input of the instruction has exactly one entry in `ins_inputs[il_pc]`: the
+      // vector is read back by index, so a missing entry would shift every following input
+      // and read past the end of the vector.
+      TREX_CHECK(ins_inputs[il_pc].size() == summary_inputs.size(),
+                 "SSA::compute_from: input vector misaligned at il_pc=%zu", il_pc);
 
       // 2. Outputs.
       for (const std::optional<ASLocation>& v_opt : summary->outputs[il_pc]) {

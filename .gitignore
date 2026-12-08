@@ -6,8 +6,11 @@ build-msvc/
 __pycache__/
 build-dbg/
 tests/e2e/fixture.exe
+tests/e2e/interproc.exe
+tests/e2e/*.log
 tests/bench/build/
 tests/bench/results/
+dist/
 *.i64
 *.id0
 *.id1

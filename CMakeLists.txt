@@ -26,8 +26,24 @@ if(NOT IDA_SDK_SRC_DIR)
   else()
     set(IDA_SDK_SRC_DIR "${IDA_SDK_DIR}/src")
   endif()
+  # The derived value is written over whatever was cached, so an explicit -DIDA_SDK_DIR= on the
+  # next configure re-derives it instead of keeping the previous run's SDK.
+  set(IDA_SDK_SRC_DIR "${IDA_SDK_SRC_DIR}" CACHE PATH "IDA SDK src/ directory (contains include/, lib/)" FORCE)
 endif()
 set(IDA_SDK_SRC_DIR "${IDA_SDK_SRC_DIR}" CACHE PATH "IDA SDK src/ directory (contains include/, lib/)")
+# A cached SDK that no longer matches the environment would silently build the plugin against
+# the wrong ida-sdk tag, and the plugin then refuses to load in the running IDA. The paths are
+# compared after normalization: CMake writes them with forward slashes, the environment may
+# carry backslashes.
+if(DEFINED ENV{IDASDK} AND NOT "$ENV{IDASDK}" STREQUAL "")
+  file(REAL_PATH "${IDA_SDK_DIR}" TREX_SDK_CACHED)
+  file(REAL_PATH "$ENV{IDASDK}" TREX_SDK_ENV)
+  if(NOT TREX_SDK_CACHED STREQUAL TREX_SDK_ENV)
+    message(FATAL_ERROR
+      "IDASDK ($ENV{IDASDK}) differs from the cached IDA_SDK_DIR (${IDA_SDK_DIR}); "
+      "delete the build directory or pass -DIDA_SDK_DIR= / -DIDA_SDK_SRC_DIR= explicitly")
+  endif()
+endif()
 set(IDA_INSTALL_DIR "$ENV{IDADIR}" CACHE PATH "IDA installation directory (plugin DLL is deployed here)")
 option(TREX_BUILD_TESTS "Build the test executables" ON)
 if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
@@ -103,12 +119,11 @@ if(TREX_BUILD_TESTS AND TREX_REF_SOURCES)
   if(TREX_TEST_SOURCES)
     add_executable(trex_unit_tests ${TREX_TEST_SOURCES})
     target_include_directories(trex_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}/tests")
-    # The type planner and the window's aggregate renderer are IDA-free and Qt-free, so their
-    # decisions (offsets, extents, gaps, rendered C) are unit-testable without a database. Only
-    # those two plugin sources are pulled in; the rest of src/plugin needs the IDA SDK.
+    # The type planner is IDA-free, so its decisions (offsets, extents, gaps) are unit-testable
+    # without a database. Only that plugin source is pulled in; the rest of src/plugin needs the
+    # IDA SDK.
     target_sources(trex_unit_tests PRIVATE
-      "${CMAKE_SOURCE_DIR}/src/plugin/type_plan.cpp"
-      "${CMAKE_SOURCE_DIR}/src/plugin/trex_window_render.cpp")
+      "${CMAKE_SOURCE_DIR}/src/plugin/type_plan.cpp")
     target_include_directories(trex_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
     target_compile_definitions(trex_unit_tests PRIVATE TREX_FIXTURE_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/lifted")
     target_link_libraries(trex_unit_tests PRIVATE trex_ref_frontend)
@@ -118,13 +133,10 @@ if(TREX_BUILD_TESTS AND TREX_REF_SOURCES)
   endif()
 endif()
 
-# The plugin. trex_window.cpp is Qt code: pulled in only when CMake found a matching Qt (see the
-# optional block at the end of this file). The Qt-less build (CI default, TREX_QT_UI=OFF) does not
-# compile it, so the produced trexida.dll stays free of any Qt6 references.
+# The plugin.
 file(GLOB TREX_IDA_SOURCES CONFIGURE_DEPENDS
   "${CMAKE_SOURCE_DIR}/src/frontends/ida/*.cpp"
   "${CMAKE_SOURCE_DIR}/src/plugin/*.cpp")
-list(REMOVE_ITEM TREX_IDA_SOURCES "${CMAKE_SOURCE_DIR}/src/plugin/trex_window.cpp")
 add_library(trexida SHARED ${TREX_IDA_SOURCES})
 set_target_properties(trexida PROPERTIES PREFIX "" OUTPUT_NAME "trexida")
 target_include_directories(trexida PRIVATE
@@ -153,38 +165,4 @@ if(IDA_INSTALL_DIR)
       COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:trexida>" "${TREX_IDA_USER_PLUGIN_DIR}/"
       COMMENT "Refreshing the per-user copy in ${TREX_IDA_USER_PLUGIN_DIR} (it would shadow this build)")
   endif()
-endif()
-
-option(TREX_QT_UI "Build the Qt types window" ON)
-set(TREX_QT_ROOT "" CACHE PATH
-    "Qt installation built with QT_NAMESPACE=QT matching the target IDA (e.g. <build>/qt-install from the SDK's build_qt target)")
-if(TREX_QT_UI)
-  # The SDK ships a self-contained Qt6 builder (Qt 6.8.2, QT_NAMESPACE=QT) - expose its target.
-  set(TREX_QT_SUPPORT "${IDA_SDK_DIR}/../ida-cmake/cmake/QtSupport.cmake")
-  if(EXISTS "${TREX_QT_SUPPORT}")
-    include("${TREX_QT_SUPPORT}")
-  endif()
-  if(NOT TREX_QT_ROOT AND EXISTS "${CMAKE_BINARY_DIR}/qt-install/lib/cmake/Qt6")
-    set(TREX_QT_ROOT "${CMAKE_BINARY_DIR}/qt-install")
-  endif()
-  if(TREX_QT_ROOT)
-    list(PREPEND CMAKE_PREFIX_PATH "${TREX_QT_ROOT}")
-    find_package(Qt6 COMPONENTS Core Gui Widgets QUIET)
-  endif()
-  if(TARGET Qt6::Core AND TARGET Qt6::Gui AND TARGET Qt6::Widgets)
-    target_sources(trexida PRIVATE "${CMAKE_SOURCE_DIR}/src/plugin/trex_window.cpp")
-    target_link_libraries(trexida PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
-    target_compile_definitions(trexida PRIVATE
-      TREX_HAVE_QT=1 QT_NAMESPACE=QT QT_DLL QT_CORE_LIB QT_GUI_LIB QT_THREAD_SUPPORT QT_WIDGETS_LIB)
-    # Qt needs RTTI and its headers need the SDK's own warning suppressions (plugins/qtplugin.mak).
-    set_source_files_properties("${CMAKE_SOURCE_DIR}/src/plugin/trex_window.cpp" PROPERTIES
-      COMPILE_OPTIONS "/GR;/wd4946;/wd4826;/wd4628;/wd4718")
-    message(STATUS "trexida: Qt ${Qt6_VERSION} found - types window enabled")
-  else()
-    target_compile_definitions(trexida PRIVATE TREX_HAVE_QT=0)
-    message(STATUS "trexida: Qt not found - building without the types window "
-                   "(run 'cmake --build <build> --target build_qt' once, or set TREX_QT_ROOT)")
-  endif()
-else()
-  target_compile_definitions(trexida PRIVATE TREX_HAVE_QT=0)
 endif()

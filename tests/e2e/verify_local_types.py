@@ -32,7 +32,19 @@ def tinfo_named(name):
     return None
 
 
+def pointer_depth(tif):
+    """How many pointer levels a type has (0 = not a pointer)."""
+    depth = 0
+    cur = tif
+    while cur.is_ptr():
+        depth += 1
+        cur = cur.get_pointed_object()
+    return depth
+
+
 total_types = 0
+double_ptr_ok = 0
+double_ptr_bad = 0
 for name in til.named_types():
     tif = tinfo_named(str(name))
     if tif is None or not tif.is_udt():
@@ -42,10 +54,23 @@ for name in til.named_types():
           % (name, kind, tif.get_size(), tif.get_udt_nmembers()))
     total_types += 1
     for udm in tif.iter_udt():
+        printed = str(udm.type)
         print("LOCAL_MEMBER %s %s off=%d size=%d gap=%d type=%s"
               % (name, str(udm.name), udm.offset, udm.size,
-                 1 if udm.is_gap() else 0, str(udm.type)))
+                 1 if udm.is_gap() else 0, printed))
+        # A member the printer spelled `T**` must be installed as a pointer to a pointer:
+        # the write-back builds one pointer level at a time, and a single level would be
+        # installed for a `T**`.
+        if printed.endswith("**"):
+            depth = pointer_depth(udm.type)
+            if depth >= 2:
+                double_ptr_ok += 1
+            else:
+                double_ptr_bad += 1
+                print("LOCAL_DOUBLE_PTR_BAD %s %s type=%s depth=%d"
+                      % (name, str(udm.name), printed, depth))
 print("LOCAL_TYPE_TOTAL %d" % total_types)
+print("LOCAL_DOUBLE_PTR %d ok, %d bad" % (double_ptr_ok, double_ptr_bad))
 
 # Which variables now point at a trex aggregate?
 #

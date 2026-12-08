@@ -154,8 +154,7 @@ jobs:
             -DCMAKE_CXX_COMPILER=cl `
             -DCMAKE_BUILD_TYPE=Release `
             -DIDA_SDK_DIR="$env:SDK_DIR" `
-            -DIDA_INSTALL_DIR="" `
-            -DTREX_QT_UI=OFF 2>&1
+            -DIDA_INSTALL_DIR="" 2>&1
           if ($LASTEXITCODE -ne 0) { throw "cmake configure failed ($LASTEXITCODE)" }
 
       - name: Build (Release)
@@ -183,16 +182,32 @@ jobs:
           Write-Host "ok: x64 image"
 
           # A plugin must be a DLL that imports from ida.dll only. A dependency on the VC
-          # redistributable, Qt or Python would mean the runtime library settings drifted.
+          # redistributable or on Python would mean the runtime library settings drifted.
           $imports = dumpbin /nologo /imports $dll 2>&1
           if (-not ($imports -match "(?i)\bida\.dll\b")) { throw "trexida.dll does not import ida.dll" }
           Write-Host "ok: imports ida.dll"
-          foreach ($forbidden in @("VCRUNTIME", "MSVCP", "Qt6", "python3", "ucrtbase")) {
+          foreach ($forbidden in @("VCRUNTIME", "MSVCP", "python3", "ucrtbase")) {
             if ($imports -match $forbidden) {
               throw "trexida.dll unexpectedly depends on $forbidden (static CRT expected)"
             }
           }
-          Write-Host "ok: no dynamic CRT / Qt / Python dependency"
+          Write-Host "ok: no dynamic CRT / Python dependency"
+
+      - name: Package the plugin archive
+        shell: pwsh
+        run: |
+          # One archive per IDA minor: the decompiler handshake compares a compile-time magic
+          # against the running IDA, so a DLL built against one SDK tag does not load in another
+          # minor. The archive therefore carries its own plugin name (trexida-<minor>) and pins
+          # idaVersions to that minor, which is what the plugin repository expects.
+          $tagArgs = @()
+          if ("${{ github.ref_type }}" -eq "tag") { $tagArgs = @("--tag", "${{ github.ref_name }}") }
+          $refName = "${{ github.ref_name }}" -replace '[^A-Za-z0-9._-]', '_'
+          python scripts/package_plugin.py --dll "$env:BUILD_DIR\trexida.dll" `
+            --ida-minor "${{ matrix.sdk_minor }}" `
+            --out "dist/trexida-$refName-windows-x86_64-ida${{ matrix.sdk_minor }}.zip" `
+            @tagArgs 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "packaging failed ($LASTEXITCODE)" }
 
       - name: Write build info
         shell: pwsh
@@ -231,6 +246,7 @@ jobs:
             ${{ env.BUILD_DIR }}/trex_port_cli.exe
             ${{ env.BUILD_DIR }}/trex_unit_tests.exe
             artifacts/*.txt
+            dist/*.zip
 
   release:
     name: Publish GitHub release (tags only)
@@ -245,17 +261,13 @@ jobs:
         with:
           path: artifacts
 
-      - name: Package one zip per SDK
+      - name: Collect the plugin archives
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
+          # The build job already packaged one archive per SDK minor; the release attaches
+          # exactly those, one per IDA minor.
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Get-ChildItem artifacts -Directory | ForEach-Object {
-            $sdk = $_.Name -replace '^trexida-windows-msvc-', ''
-            $zip = "dist/trexida-${{ github.ref_name }}-windows-x64-$sdk.zip"
-            Compress-Archive -Path (Join-Path $_.FullName '*') -DestinationPath $zip -Force
-            Write-Host "packaged $zip"
-          }
+          Get-ChildItem artifacts -Recurse -Filter *.zip | ForEach-Object { Copy-Item $_.FullName (Join-Path dist $_.Name) -Force }
 
       - name: Publish the release
         uses: softprops/action-gh-release@v2

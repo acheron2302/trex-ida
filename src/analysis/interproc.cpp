@@ -253,6 +253,10 @@ bind_rebased_field(StructuralTypes& types,
   // scattered argument (`p + 32`).
   const int64_t field_offset = field_base->offset
                                + (extra_offset.has_value() ? (int64_t)*extra_offset : 0);
+  // An argument that points *before* the base object names no field of it: the offset is
+  // negative, and casting it to unsigned would put the member at an offset of ~2^64.
+  if ( field_offset < 0 )
+    return false;
   const uint64_t offset = (uint64_t)field_offset;
   if (types.types.index_eq(base_pointee, callee_pointee)
       && types.types.index_eq(*base_index, *param_index))
@@ -736,8 +740,6 @@ run_trex_pipeline_interproc(const std::shared_ptr<const trex::Program>& program,
   }
   out.closure_ran = closure_ran;
   out.closure_stats = closure;
-  if (closure_stats != nullptr)
-    *closure_stats = closure;
 
   // ---------------------------------------------------------------- colocation
   // + aggregates
@@ -761,8 +763,13 @@ run_trex_pipeline_interproc(const std::shared_ptr<const trex::Program>& program,
   // their parent aggregates now, so `p->field` gets a recovered field (and a size) even when the
   // only access was inside an out-of-line helper.
   rebase_field_arguments(*structured, interfaces, sites, &aggregate, &pre_aggregate,
-                         out.stats, &closure);
+                         stats, &closure);
+  // The rebase counted into the caller's stats and into the closure's; refresh the copies so
+  // they carry the final pass' numbers too.
+  out.stats = stats;
   out.closure_stats = closure;
+  if (closure_stats != nullptr)
+    *closure_stats = closure;
 
   // ----------------------------------------------------------------
   // serialization

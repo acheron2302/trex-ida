@@ -75,7 +75,9 @@ def main():
     args = ap.parse_args()
 
     if not args.no_build:
-        subprocess.run(["cmd", "/c", os.path.join(HERE, "build-interproc.bat")], cwd=HERE)
+        r = subprocess.run(["cmd", "/c", os.path.join(HERE, "build-interproc.bat")], cwd=HERE)
+        if r.returncode != 0:
+            sys.exit("interproc fixture build failed")
 
     failures = []
 

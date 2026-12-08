@@ -39,8 +39,8 @@ class ReachingDefinitionsElement : public DataFlowElement
 {
 public:
   /// Each entry: a location and the set of program points that define it. We use
-  /// `std::shared_ptr<UnorderedSet<ProgPoint>>` so the join can `union_with` cheaply and
-  /// the result is owned by the map. (Upstream's `Rc<UnorderedSet<...>>`.)
+  /// `std::shared_ptr<UnorderedSet<ProgPoint>>` so the join can merge the two sets
+  /// into one the map owns. (Upstream's `Rc<UnorderedSet<...>>`.)
   std::map<ASLocation, std::shared_ptr<unordered::UnorderedSet<ProgPoint>>> defs;
 
   ReachingDefinitionsElement() = default;

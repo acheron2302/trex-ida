@@ -30,7 +30,6 @@
 #include <trex/structural.hpp>
 #include <trex/type_rounding.hpp>
 
-#include "plugin/trex_window.hpp"
 #include "plugin/type_plan.hpp"
 
 namespace
@@ -487,75 +486,44 @@ TEST(plan_flexible_array_is_sized_when_the_total_is_known)
       CHECK(&m == last);
 }
 
-// ---------------------------------------------------------------------------
-// Types window
-// ---------------------------------------------------------------------------
-
-TEST(plan_window_renders_the_printed_declaration)
+TEST(plan_member_after_a_self_field_keeps_its_own_width)
 {
-  // The window renders the plan it is given; for a struct with no gaps that text must be exactly
-  // what the C printer emits, so what the user copies is what the printer produced.
-  const SerializableStructuralTypes<ExternalVariable> st = linked_list_fixture();
-  PrintableCTypes<ExternalVariable> printer(st);
-  const TypePlan plan = trexida::plan::build_plan(st, printer, 8);
+  // The printer drops self-referential fields from the field list (c_type_printer.cpp), so the
+  // planner must map a printed field to its co-located type *by offset*. A positional mapping
+  // reads the width of a different field, and the member behind a dropped self field would be
+  // planned with the self type's width instead of its own.
+  Container<StructuralType> types;
+  Index i4 = types.insert(int_of(4));
+  StructuralType agg = sized(24);
+  Index a = types.insert(agg);
+  types.get_mut(a).colocated_struct_fields[0] = a;  // the struct itself
+  types.get_mut(a).colocated_struct_fields[8] = i4;  // an int32 behind it
+  types.get_mut(a).colocated_struct_fields[16] = a;  // and the struct itself again
+
+  Fixture fx({ { ExternalVariable("v@f@00001000"), a } }, std::move(types));
+  const TypePlan plan = fx.plan();
+
   const PlannedAggregate *t1 = find_aggregate(plan, "t1");
   CHECK(t1 != nullptr);
 
-  trex::ui::StructInfo si;
-  si.kind = "struct";
-  si.name = t1->name;
-  si.size = t1->size;
-  for ( const PlannedMember &pm : t1->members )
-  {
-    trex::ui::MemberRow row;
-    row.type = pm.type_spelling;
-    row.name = pm.name;
-    row.offset = pm.offset;
-    row.extent = pm.extent;
-    row.is_gap = pm.is_gap;
-    si.members.push_back(std::move(row));
-  }
-  si.member_count = si.members.size();
+  // The member behind the dropped self field keeps its own width and type.
+  const PlannedMember *m8 = find_member(*t1, "field_8");
+  CHECK(m8 != nullptr);
+  CHECK_EQ(m8->offset, (std::size_t)8);
+  CHECK_EQ(m8->extent, (std::size_t)4);
+  CHECK_EQ(m8->type_spelling, std::string("int32_t"));
 
-  const std::string rendered = trex::ui::render_declaration(si);
-  CHECK_EQ(rendered,
-           std::string("struct t1 {\n"
-                       "  t1* field_0;\n"
-                       "  int32_t field_8;\n"
-                       "};\n"));
-  CHECK(printer.to_string().find(rendered) != std::string::npos);
-}
-
-TEST(plan_window_renders_gap_members_as_byte_blobs)
-{
-  // A gap member has no type the user could paste, but it does have an exact width: it renders as
-  // the byte blob of that width so the clipboard output stays valid C.
-  trex::ui::StructInfo si;
-  si.kind = "union";
-  si.name = "t7";
-  trex::ui::MemberRow gap;
-  gap.type = "padding[12]";
-  gap.name = "gap_alt_1";
-  gap.extent = 12;
-  gap.is_gap = true;
-  si.members.push_back(gap);
-  trex::ui::MemberRow real;
-  real.type = "int32_t";
-  real.name = "alt_0";
-  real.extent = 4;
-  si.members.push_back(real);
-
-  CHECK_EQ(trex::ui::render_declaration(si),
-           std::string("union t7 {\n"
-                       "  unsigned char gap_alt_1[12];\n"
-                       "  int32_t alt_0;\n"
-                       "};\n"));
+  // The bytes the dropped head covered are a gap of the pointer width.
+  const PlannedMember *m0 = find_member(*t1, "gap_field_0");
+  CHECK(m0 != nullptr);
+  CHECK_EQ(m0->offset, (std::size_t)0);
+  CHECK_EQ(m0->extent, (std::size_t)8);
+  CHECK_EQ(m0->is_gap, true);
 }
 
 // ---------------------------------------------------------------------------
 // Variables
 // ---------------------------------------------------------------------------
-
 TEST(plan_no_type_info_variables)
 {
   // The rule run_apply() has always applied: `void` / `undefined*` / `padding*` (and an empty

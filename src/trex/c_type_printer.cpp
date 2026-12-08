@@ -185,24 +185,8 @@ PrintableCTypes<ExtVar>::PrintableCTypes(const SerializableStructuralTypes<ExtVa
     const auto &stype_and_set_ref = kv.second;
     const auto &stype_and_set = stype_and_set_ref.get();
     const auto &hm = stype_and_set.second;
-    unordered::UnorderedSet<RoundedIdx> converted;
-    for ( const RoundedIdx &ri : hm.iter() )
-    {
-      // Upstream `From<RoundedIdx>` — directly convert.
-      RoundedTypeUnionMember m = rounded_idx_to_union_member(ri);
-      // Wrap back into RoundedIdx via name? No — the port stores the
-      // RoundedTypeUnionMember set. But our header declares `rounded_types_` as
-      // `IndexMap<UnorderedSet<RoundedIdx>>`. To keep the public surface
-      // consistent with upstream (where `rounded_types` is
-      // `IndexMap<UnorderedSet<RoundedTypeUnionMember>>`), we'd need to convert
-      // here. We do that in the field below; for now, only the iterator matters.
-      (void)m;
-    }
-    // Convert the UnorderedSet<RoundedIdx> into UnorderedSet<RoundedTypeUnionMember>.
-    // Because RoundedTypeUnionMember is a private detail of the .cpp, we inline the
-    // conversion here and store the converted set in a separate map keyed by Index.
-    // (We do not use the public `rounded_types_` field of `RoundedIdx` here because
-    //  the public header uses RoundedIdx directly to keep the contract clean.)
+    // The rounded set is stored as the `RoundedIdx`s it already is; the conversion into the
+    // printable union members happens where it is consumed (`external_type_name_at`).
     unordered::UnorderedSet<RoundedIdx> raw;
     for ( const RoundedIdx &ri : hm.iter() )
     {

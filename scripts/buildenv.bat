@@ -8,6 +8,9 @@ rem   IDASDK  - IDA SDK root (the directory holding include/ and lib/, or its pa
 rem   IDASDK_SRC - the SDK src/ directory, if it does not follow from IDASDK
 rem   IDADIR  - IDA installation directory the plugin DLL is deployed into ("" to skip deploy)
 rem   TREX_SDK_HINT - comma-separated extra locations to probe when IDASDK is not set
+rem   VCVARS  - path to MSVC's vcvars64.bat (the build scripts call it; this is the one
+rem               machine-specific path they carry, and it can be overridden)
+rem   IDEVARS - path to oneAPI's setvars.bat (same for the oneAPI build scripts)
 rem
 rem After `call scripts\buildenv.bat` the caller can use:
 rem   %IDASDK_SRC%   SDK src/ dir (has include/ and lib/)
@@ -22,8 +25,6 @@ if not defined IDASDK_SRC set "IDASDK_SRC=%IDASDK%"
 if not defined IDASDK_SRC goto :nosdk
 if not exist "%IDASDK_SRC%\include\hexrays.hpp" goto :nosdk
 
-rem IDA_INSTALL_DIR defaults to IDADIR; an explicitly empty IDASDK-only build is still fine.
-if not defined IDADIR set "IDADIR=%IDA_INSTALL_DIR%"
 endlocal & (
   set "IDASDK_SRC=%IDASDK_SRC%"
   set "IDADIR=%IDADIR%"

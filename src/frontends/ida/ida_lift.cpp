@@ -1484,6 +1484,22 @@ IdaLiftResult lift_microcode(const IdaLiftOptions &options)
   std::vector<LiftedFunction> lifted;
   lifted.reserve(functions.size());
 
+  // The microcode of every lifted function is deleted when the lift ends, on every path: the
+  // cancel path returns early, and a leaked microcode blob stays mapped in IDA for the rest of
+  // the session.
+  struct MbaOwner
+  {
+    std::vector<LiftedFunction> &lifted;
+    ~MbaOwner()
+    {
+      for ( LiftedFunction &lf : lifted )
+      {
+        delete lf.mba;
+        lf.mba = nullptr;
+      }
+    }
+  } mba_owner{lifted};
+
   for ( func_t *pfn : functions )
   {
     if ( options.progress != nullptr
@@ -1708,12 +1724,8 @@ IdaLiftResult lift_microcode(const IdaLiftOptions &options)
     = std::make_pair(std::string("$TREX_NO_STACK_POINTER"),
                      Variable::varnode(SPACE_UNIQUE, kPseudoRegBase - 1, ptr_size));
 
-  // The mbases are no longer needed: call sites have been consumed.
-  for ( LiftedFunction &lf : lifted )
-  {
-    delete lf.mba;
-    lf.mba = nullptr;
-  }
+  // The mbases are no longer needed: call sites have been consumed. They are deleted by the
+  // `MbaOwner` guard when this function returns.
 
   result.program = program;
   return result;

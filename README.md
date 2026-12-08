@@ -64,7 +64,7 @@ unit tests and the differential gate possible outside IDA.
 | `tools/port_cli.cpp` | Upstream-compatible CLI (`from-ghidra …`), used by the differential gate. |
 | `tests/` | Unit tests (`harness.hpp`), fixtures, and the IDA end-to-end drivers. |
 | `scripts/` | Build, syntax-check and verification scripts. |
-| `third_party/trex/` | Vendored upstream Rust tree (the oracle used by the differential gate). Pinned commit in `third_party/trex/COMMIT`. |
+| `third_party/trex/` | Vendored upstream Rust tree (the oracle used by the differential gate). Pinned commit in `third_party/trex/.internal-reference`. |
 
 ## Requirements
 
@@ -77,7 +77,6 @@ unit tests and the differential gate possible outside IDA.
 | Build tools | CMake ≥ 3.25, Ninja. |
 | Tests | Python 3 (stdlib only) and an installed IDA (`IDADIR`) for the end-to-end stages. |
 | Differential gate | A Rust toolchain — only `scripts/diff_oracle.py` needs it. |
-| Optional Qt types window | A `QT_NAMESPACE=QT` Qt matching the target IDA (9.4 → Qt 6.8.2) for the dockable types window. Build it once with `cmake --build build --target build_qt` (uses the SDK's `ida-cmake/cmake/QtSupport.cmake`), or point `-DTREX_QT_ROOT=` at an existing install. Without it, the plugin still builds and works minus the window. |
 
 The C++ core targets C++20 with exceptions enabled (`/EHsc`, the core reports invariant violations
 by throwing, see `include/trex/error.hpp`) and the static CRT
@@ -99,16 +98,17 @@ cmake --build build
 
 The CMake script auto-resolves the SDK root to its `src/` directory. To point CMake at a layout
 that does not follow the convention above, pass `-DIDA_SDK_DIR=<root>` (auto-appends `/src`) or
-`-DIDA_SDK_SRC_DIR=<src>` (used verbatim). Omit `IDADIR` to build without deploying.
+`-DIDA_SDK_SRC_DIR=<src>` (used verbatim). Omit `IDADIR` to build without deploying. If `IDASDK`
+in the environment differs from the SDK the build directory was configured with, the configure
+stops with an error instead of building against the cached one — delete the build directory or
+pass `-DIDA_SDK_DIR=` / `-DIDA_SDK_SRC_DIR=` explicitly.
 
 `scripts\build-*.bat` are thin wrappers around the same configure+build. They carry **no
-machine-specific paths**: they read `IDASDK`/`IDADIR` from the environment via the shared
-`scripts\buildenv.bat`, print the SDK they resolved, and stop with an explanation instead of
-configuring against a stale CMake cache. `build-icx.bat` and `build-dbg.bat` additionally call
+machine-specific paths** except the two they let you override: `VCVARS` (MSVC's `vcvars64.bat`)
+and `IDEVARS` (oneAPI's `setvars.bat`). They read `IDASDK`/`IDADIR` from the environment via the
+shared `scripts\buildenv.bat`, print the SDK they resolved, and stop with an explanation instead
+of configuring against a stale CMake cache. `build-icx.bat` and `build-dbg.bat` additionally call
 oneAPI's `setvars.bat`; set `IDEVARS` if it is not at `D:\Intel\oneAPI\setvars.bat`.
-`build-msvc.bat` additionally forwards `TREX_QT_ROOT` to `-DTREX_QT_ROOT=`, which is how the
-types window gets built; the other scripts leave it off and reuse whatever the build directory
-cached.
 
 | Script | Purpose |
 |---|---|
@@ -140,12 +140,31 @@ loaded the deploy step fails with `Error copying file … to <IDADIR>/plugins/`.
 
 1. Copy `trexida.dll` into `<IDADIR>\plugins\`, or into
    `%APPDATA%\Hex-Rays\IDA Pro\plugins\` for a single-user install.
-2. Start IDA and open a database. The log line `[trexida] loaded v0.1.0 (built …)` and the
+2. Start IDA and open a database. The log line `[trexida] loaded v1.6.0 (built …)` and the
    `Edit/Plugins/TRex` submenu confirm the plugin is active.
 
 Replacing the DLL needs a fresh IDA process: the loaded image stays mapped until the instance
 exits (which is also why the post-build deploy fails while IDA holds the plugin, see
 [Build](#build)).
+
+### Install from the plugin repository
+
+The repository publishes one plugin archive per IDA minor, each with its own plugin name and its
+own `idaVersions` pin, because a DLL built against one ida-sdk tag does **not** load in another
+IDA minor: `init_hexrays_plugin()` compares a compile-time magic against the running IDA and
+refuses the handshake on a mismatch (see `no decompiler available` below).
+
+| IDA | Plugin name | Install |
+|---|---|---|
+| 9.2 | `trexida-9-2` | `hcli plugin install trexida-9-2` |
+| 9.3 | `trexida-9-3` | `hcli plugin install trexida-9-3` |
+| 9.4 | `trexida-9-4` | `hcli plugin install trexida-9-4` |
+
+Pick the archive that matches the IDA you run; HCLI installs the one whose `idaVersions` matches
+the running IDA. The archives are attached to the GitHub releases of this repository, and
+`scripts/package_plugin.py` builds them from the plugin DLL and `ida-plugin.json`. The plugin
+name is the install directory, so it may only hold letters, digits, underscores and hyphens —
+the minor's dot is written as a hyphen (`trexida-9-4`), which is what `hcli plugin lint` accepts.
 
 ### `no decompiler available`
 
@@ -159,20 +178,6 @@ the cause in the output window:
   decompiler is fine; the DLL was compiled against a *different* ida-sdk tag than the IDA you run
   (the magic changes between SDK releases, e.g. `…04` is the 9.3 SDK and `…05` the 9.4 SDK).
   Rebuild against the matching tag: IDA 9.4 → `v9.4.0-sdk.1`.
-
-### `restore database` prompt after using the types window
-
-**Known issue, Qt build only.** If you opened the Qt types window, closing that IDA session can
-fail to finish shutting down: the database is left unpacked (`<db>.id0`/`.id1`/`.nam`/`.til`
-instead of a single `.i64`) and the next open of that database asks you to restore it. The
-database itself is intact — answer the prompt and the analysis is there — but the clean
-workaround is to close the types window before quitting IDA.
-
-Ruled out, by measurement: it is not the inference code, the window's own logic, a crashed or
-aborted process (IDA logs a clean `Flushing buffers…ok` and terminates its plugins), the Qt-less
-build, a built-in IDA window, a bare `create_empty_widget`, or the static-vs-dynamic CRT (a
-`/MD` build reproduces it identically). It happens only with the Qt build after the Qt child
-widget has been created inside IDA's empty widget. The cause is still unknown.
 
 ## Use
 Everything lives in the **Edit/Plugins/TRex** submenu. The same operations are reachable from
@@ -189,18 +194,14 @@ row below; pick one and the same body runs as if you had clicked its menu action
 mode `run(0)` keeps the diagnostics-probe meaning (no chooser is available headless).
 | Menu action | `run()` arg | Effect |
 |---|---|---|
-
-
-| Reconstruct types (current function) | `1` | Lifts and analyses the function under the cursor plus its direct callees (bounded at 32 functions). In the GUI this is also what the plugin's own entry in the plug-in list runs. |
-| Reconstruct types (all functions) | `2` | Whole database, with a wait box and a working **Cancel** between functions. |
+| Reconstruct & apply types (current function) | `1` | Lifts and analyses the function under the cursor plus its direct callees (bounded at 32 functions) and writes the inferred types into the database. In the GUI this is also what the plugin's own entry in the plug-in list runs. |
+| Reconstruct & apply types (all functions) | `2` | Whole database, with a wait box and a working **Cancel** between functions; the inferred types are written into the database as well. |
 | Show last type reconstruction | `3` | Prints the variable report, the C-like types and the structural types to the message window. |
-| Apply inferred types to database | `4` | Creates the inferred types in the local TIL and assigns them to the variables (see below). |
-| Export last results to files | `5` | Writes `<database>.trex.structural`, `<database>.trex.c`, `<database>.trex.vars.tsv`. |
-| Dump IL of current function (diagnostics) | `6` | Prints the lifted IL and the variable/base-type report, and validates every emitted instruction. |
+| Export last results to files | `4` | Writes `<database>.trex.structural`, `<database>.trex.c`, `<database>.trex.vars.tsv`. |
+| Dump IL of current function (diagnostics) | `5` | Prints the lifted IL and the variable/base-type report, and validates every emitted instruction. |
+| Toggle inter-procedural propagation | `6` | Flips the propagation pass for the next reconstruction. |
+| Reconstruct & apply types (current function + call tree) | `7` | Like arg `1`, but walks the function's call tree transitively (capped at 256 functions) so inter-procedural propagation reaches the deeper callees too. |
 | Probe microcode (diagnostics) | `0` | Prints the decompiler version, the maturity level each request returns and the lvars of one function. In `-A` batch mode `run(0)` keeps this meaning; in the GUI the plugin's own **Edit/Plugins** entry opens the chooser described above instead. |
-| Toggle inter-procedural propagation | `7` | Flips the propagation pass for the next reconstruction. |
-| Reconstruct types (current function + call tree) | `8` | Like arg `1`, but walks the function's call tree transitively (capped at 256 functions) so inter-procedural propagation reaches the deeper callees too. |
-| Open types window | `9` | Opens the dockable Qt window: list of reconstructed structs, their declarations, the variables of each type, plus Copy/Apply/Rescan/Export buttons. Logs `types window: not available in this build` and exits cleanly when the plugin was built without Qt. |
 
 ### Environment variables
 
@@ -209,7 +210,10 @@ mode `run(0)` keeps the diagnostics-probe meaning (no chooser is available headl
 | `TREXIDA_OUTPUT_DIR` | Directory for the `.trex.*` outputs **and** the headless switch: no wait box, no dialogs, and the C-like result is not echoed to the message window. Used by all end-to-end tests. |
 | `TREXIDA_INTERPROC` | `0` starts IDA with inter-procedural propagation off. |
 | `TREXIDA_PROBE_EA` | Address (any radix, e.g. `0x140001000`) of the function to work on; otherwise the function under the cursor, otherwise — when there is no cursor, i.e. headless — the entry point, otherwise the first function. |
-| `TREXIDA_OP` | Not read by the plugin: the test driver `tests/e2e/drive.py` reads it as a comma-separated list of `run()` arguments to execute in one session (e.g. `2,4` = reconstruct everything, then apply). |
+| `TREXIDA_PROBE_NAME` | Name of the function to work on; used when `TREXIDA_PROBE_EA` is unset or does not resolve to a function. |
+| `TREXIDA_ROUNDING` | `greedy` selects the upstream-greedy rounding (byte-for-byte the Rust original), anything else the exact weighted-precision cover the port uses by default. |
+| `TREXIDA_GLOBAL_CLOSURE` | Any non-empty value other than `0` enables the graph closure: types are propagated across classes that no direct call edge links. |
+| `TREXIDA_OP` | Not read by the plugin: the test driver `tests/e2e/drive.py` reads it as a comma-separated list of `run()` arguments to execute in one session (e.g. `2` = reconstruct everything and apply the inferred types). |
 
 ### Scope and the call-tree walk
 
@@ -298,8 +302,7 @@ any more. Instead:
   function name is part of that key and a C++-mangled name contains '@' itself, so the key is split
   from the right (`split_variable_key`) rather than on the second '@'.
 
-The plan is also what the types window renders, so the window and the database cannot disagree
-about an offset. `tests/test_type_plan.cpp` covers the planner without a database;
+`tests/test_type_plan.cpp` covers the planner without a database;
 `tests/e2e/test_local_types.py` covers the installed types in IDA, including that no member is
 zero-width, that no byte of a trex struct is left uncovered, that an unknown element type is
 spelled as a flat byte blob rather than an array of one-byte arrays, and that no installed type or
@@ -309,24 +312,26 @@ applied variable refers to an aggregate that is not itself installed.
 
 | Gate | Command | Proves |
 |---|---|---|
-| Core unit tests | `build-icx\trex_unit_tests.exe` | The five inference tests transcribed from upstream `trex/src/tests.rs`, the two C-type/printer tests, the inter-procedural module's behaviour (binding, cross-site aggregation, unresolved indirect calls, driver/plain-pipeline equality), and the native-type planner (decimal offsets, gaps with exact extents, floats kept as real members, union alternatives at 0, flexible arrays last, the window's rendered declaration). |
+| Core unit tests | `build-icx\trex_unit_tests.exe` | The five inference tests transcribed from upstream `trex/src/tests.rs`, the two C-type/printer tests, the inter-procedural module's behaviour (binding, cross-site aggregation, unresolved indirect calls, driver/plain-pipeline equality), and the native-type planner (decimal offsets, gaps with exact extents, floats kept as real members, union alternatives at 0, flexible arrays last, a member behind a dropped self field keeping its own width). |
 | Differential gate | `python scripts\diff_oracle.py` | The port produces **byte-identical** stdout, SSA dump and `.structural` output to the Rust original, and the same node/edge set in the GraphViz dump, for every fixture in `tests/fixtures/lifted`. |
 | Lift regression | `python tests\e2e\test_lift.py` | The microcode frontend's IL and variable report match the recorded golden files in `tests/e2e/golden` (re-record with `--update`). This is the only automatable coverage the microcode mapping can have without the full pipeline. |
 | End-to-end | `python tests\e2e\run.py` | IDA runs headless over `fixture.exe` (built without debug info): a self-referential struct is inferred, a variable becomes a pointer to it, the report covers the database, and the C-like output carries real definitions. |
 | Write-back | `python tests\e2e\test_apply.py` | A second IDA session enumerates the database's user lvar settings and finds the trex-written types. |
 | Native local types | `python tests\e2e\test_local_types.py` | A second IDA session opens the type library: the aggregates are there, `field_<decimal>` members sit at their decimal byte offset, members do not overlap, gap members span exactly the bytes they cover, and at least one variable is typed by an aggregate from the library. |
 | Inter-procedural | `python tests\e2e\test_interproc.py` | With propagation on, `pass`, `use_a` and `use_b` share one aggregate pointer type; with `TREXIDA_INTERPROC=0` they stay per-function. |
+| Plugin archive | `python scripts\package_plugin.py --dll build-msvc\trexida.dll --ida-minor 9.4 --out dist\trexida-1.6.0-windows-x86_64-ida9.4.zip` | The archive holds `ida-plugin.json` and `trexida.dll` at its root, the metadata names the plugin for that IDA minor and pins `idaVersions` to it, and the version matches the plugin's own. |
 | Everything | `python scripts\verify_all.py` | All of the above (`--skip-build` reuses the existing `build-icx` binaries). |
 
 The end-to-end drivers need an installed IDA: they use `IDADIR` when set, otherwise the default
-path baked into the scripts. The fixtures are compiled with no debug information on purpose — IDA
+path baked into the scripts. Each driver copies the fixture into its own temporary directory
+before the run, so a database left open by an interactive IDA session cannot block the suite. The fixtures are compiled with no debug information on purpose — IDA
 must see no types at all (`cl /O2 /GS-` for `fixture.c`, `/Od` for `interproc.c` so the calls
 survive inlining).
 
 `.github/workflows/ida-plugin.yml` runs the IDA-free half of this on every push: it discovers the
 newest public SDK tag per minor (9.2 upward), then for each one configures and builds the plugin
 with Ninja, runs the unit tests, checks the produced DLL with `dumpbin` (x64 image, imports
-`ida.dll`, no dynamic CRT/Qt/Python dependency) and uploads the plugin plus the test binaries as
+`ida.dll`, no dynamic CRT/Python dependency) and uploads the plugin plus the test binaries as
 artifacts. The GitHub runners have no IDA and no license, so the IDA-driven stages stay local — the
 workflow says so explicitly rather than faking them.
 
@@ -356,7 +361,7 @@ together. The deliberate differences:
 
 TRex is by Jay Bosamiya (Microsoft Research), Maverick Woo and Bryan Parno (Carnegie Mellon
 University), BSD 3-Clause licensed (`third_party/trex/LICENSE`); the upstream tree is vendored
-under `third_party/trex/` at the commit recorded in `third_party/trex/COMMIT` and is used both as
+under `third_party/trex/` at the commit recorded in `third_party/trex/.internal-reference` and is used both as
 the reference implementation and as the oracle of the differential gate. See also
 [the artifact repository](https://github.com/secure-foundations/trex-usenix25).
 

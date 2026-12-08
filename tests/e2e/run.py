@@ -13,6 +13,7 @@ Exit code 0 = every assertion passed.
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,7 +25,7 @@ IDAT = os.path.join(IDA, "idat.exe")
 FIXTURE = os.path.join(HERE, "fixture.exe")
 
 
-def run_ida(out_dir, op=2):
+def run_ida(out_dir, fixture, op=2):
     for suffix in (".i64", ".id0", ".id1", ".id2", ".nam", ".til"):
         stale = FIXTURE + suffix
         if os.path.exists(stale):
@@ -37,11 +38,12 @@ def run_ida(out_dir, op=2):
     env["TREXIDA_OUTPUT_DIR"] = out_dir
     env["TREXIDA_OP"] = str(op)
     subprocess.run(
-        [IDAT, "-A", "-L" + log, "-S" + os.path.join(HERE, "drive.py"), FIXTURE],
+        [IDAT, "-A", "-L" + log, "-S" + os.path.join(HERE, "drive.py"), fixture],
         env=env,
         cwd=out_dir,
         capture_output=True,
         text=True,
+        timeout=1800,
     )
     with open(log, "r", errors="replace") as f:
         return f.read()
@@ -65,7 +67,12 @@ def main():
         sys.exit("fixture.exe not found; run without --no-build")
 
     out_dir = tempfile.mkdtemp(prefix="trexida-e2e-")
-    log = run_ida(out_dir)
+    # The fixture is copied into the run's own directory: the database files next to the
+    # shared fixture belong to whatever IDA session has it open, and a stale database from an
+    # earlier run makes IDA ask to overwrite it (in batch mode: fail).
+    fixture = os.path.join(out_dir, os.path.basename(FIXTURE))
+    shutil.copyfile(FIXTURE, fixture)
+    log = run_ida(out_dir, fixture)
     print(log)
 
     failures = []
@@ -76,7 +83,7 @@ def main():
             failures.append(what)
 
     check("[trexida] loaded" in log, "plugin loaded in IDA")
-    check("0 failed" in log, "every function lifted and analysed")
+    check(re.search(r"\(0 failed,", log) is not None, "every function lifted and analysed")
 
     def find(suffix):
         for name in sorted(os.listdir(out_dir)):
