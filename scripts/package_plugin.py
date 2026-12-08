@@ -6,7 +6,7 @@ the plugin repository indexer expect exactly that layout (see
 https://docs.hex-rays.com/developer/publishing-plugins). One archive is produced per IDA minor:
 the decompiler handshake (`init_hexrays_plugin()`) compares a compile-time magic against the
 running IDA, so a DLL built against one SDK tag does not load in another IDA minor. Each archive
-therefore carries its own plugin name (`trexida-9.4`, ...) and pins `idaVersions` to that minor.
+therefore carries its own plugin name (`trexida-9-4`, ...) and pins `idaVersions` to that minor.
 
     python scripts/package_plugin.py --dll build-msvc/trexida.dll --ida-minor 9.4 \
         --out dist/trexida-1.6.0-windows-x86_64-ida9.4.zip [--tag v1.6.0]
@@ -29,7 +29,9 @@ VERSION_SRC = os.path.join(REPO, "src", "trex", "version.cpp")
 ENTRY_POINT = "trexida"
 PLATFORMS = ["windows-x86_64"]
 VERSION_RE = re.compile(r'return\s+"(\d+\.\d+\.\d+)"\s*;')
-IDA_MINOR_RE = re.compile(r"^\d+\.\d+$")
+# `\A..\Z` rather than `^..$`: with `re.match`, `$` also matches before a trailing newline, so
+# "9.4\n" would pass and end up inside the plugin name and the archive file name.
+IDA_MINOR_RE = re.compile(r"\A\d+\.\d+\Z")
 
 
 def fail(message):
@@ -145,6 +147,13 @@ def main():
 
     data = read_metadata()
     version = read_version()
+    # The archive always carries the version.cpp value, but the repository indexer reads the
+    # committed metadata for discovery: a bump that leaves this file behind would publish a stale
+    # version to the index.
+    root_version = data["plugin"].get("version")
+    if root_version != version:
+        fail("%s declares plugin.version %r but %s says %r; keep them in step"
+             % (METADATA, root_version, VERSION_SRC, version))
     if args.tag is not None:
         check_tag(args.tag, version)
 

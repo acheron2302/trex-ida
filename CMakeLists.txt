@@ -20,27 +20,49 @@ add_compile_options(/EHsc)
 #     <IDA_SDK_DIR>/src/         CMakeLists.txt                ida-cmake/    <-- SDK src layout
 # Accept either: `IDA_SDK_DIR` is the SDK root; `IDA_SDK_SRC_DIR` defaults to `<root>/src`.
 set(IDA_SDK_DIR "$ENV{IDASDK}" CACHE PATH "IDA SDK root (parent of src/ and lib/)")
-if(NOT IDA_SDK_SRC_DIR)
+# The value this build derived itself. An explicit -DIDA_SDK_SRC_DIR= is never overwritten, but a
+# cached value that this build produced is re-derived whenever IDA_SDK_DIR changes, so a new SDK
+# cannot leave the previous run's headers and ida.lib in place. (The marker is only seeded when it
+# does not exist yet: `CACHE INTERNAL` implies FORCE, so re-seeding it every configure would erase
+# what the previous run recorded.)
+if(NOT DEFINED TREX_SDK_SRC_AUTO)
+  set(TREX_SDK_SRC_AUTO "" CACHE INTERNAL "IDA_SDK_SRC_DIR value derived from IDA_SDK_DIR")
+endif()
+if(NOT IDA_SDK_SRC_DIR OR "${IDA_SDK_SRC_DIR}" STREQUAL "${TREX_SDK_SRC_AUTO}")
   if(EXISTS "${IDA_SDK_DIR}/include/hexrays.hpp")
     set(IDA_SDK_SRC_DIR "${IDA_SDK_DIR}")
   else()
     set(IDA_SDK_SRC_DIR "${IDA_SDK_DIR}/src")
   endif()
-  # The derived value is written over whatever was cached, so an explicit -DIDA_SDK_DIR= on the
-  # next configure re-derives it instead of keeping the previous run's SDK.
+  set(TREX_SDK_SRC_AUTO "${IDA_SDK_SRC_DIR}" CACHE INTERNAL "")
   set(IDA_SDK_SRC_DIR "${IDA_SDK_SRC_DIR}" CACHE PATH "IDA SDK src/ directory (contains include/, lib/)" FORCE)
 endif()
 set(IDA_SDK_SRC_DIR "${IDA_SDK_SRC_DIR}" CACHE PATH "IDA SDK src/ directory (contains include/, lib/)")
 # A cached SDK that no longer matches the environment would silently build the plugin against
-# the wrong ida-sdk tag, and the plugin then refuses to load in the running IDA. The paths are
-# compared after normalization: CMake writes them with forward slashes, the environment may
-# carry backslashes.
+# the wrong ida-sdk tag, and the plugin then refuses to load in the running IDA. `IDASDK` may
+# name either the SDK root or its `src/` directory (the build scripts pass the resolved `src/`
+# path as -DIDA_SDK_DIR=), so the environment value is resolved the same way and compared
+# against the directory this build actually uses. Both sides are normalized: CMake writes
+# forward slashes, the environment may carry backslashes, and the two may differ by case, `..`
+# or a symlink.
 if(DEFINED ENV{IDASDK} AND NOT "$ENV{IDASDK}" STREQUAL "")
-  file(REAL_PATH "${IDA_SDK_DIR}" TREX_SDK_CACHED)
-  file(REAL_PATH "$ENV{IDASDK}" TREX_SDK_ENV)
+  set(TREX_SDK_ENV "$ENV{IDASDK}")
+  if(NOT EXISTS "${TREX_SDK_ENV}/include/hexrays.hpp")
+    set(TREX_SDK_ENV "${TREX_SDK_ENV}/src")
+  endif()
+  file(TO_CMAKE_PATH "${TREX_SDK_ENV}" TREX_SDK_ENV)
+  file(TO_CMAKE_PATH "${IDA_SDK_SRC_DIR}" TREX_SDK_CACHED)
+  if(EXISTS "${TREX_SDK_ENV}")
+    file(REAL_PATH "${TREX_SDK_ENV}" TREX_SDK_ENV)
+  endif()
+  if(EXISTS "${TREX_SDK_CACHED}")
+    file(REAL_PATH "${TREX_SDK_CACHED}" TREX_SDK_CACHED)
+  endif()
+  string(TOLOWER "${TREX_SDK_ENV}" TREX_SDK_ENV)
+  string(TOLOWER "${TREX_SDK_CACHED}" TREX_SDK_CACHED)
   if(NOT TREX_SDK_CACHED STREQUAL TREX_SDK_ENV)
     message(FATAL_ERROR
-      "IDASDK ($ENV{IDASDK}) differs from the cached IDA_SDK_DIR (${IDA_SDK_DIR}); "
+      "IDASDK ($ENV{IDASDK}) resolves to ${TREX_SDK_ENV}, but this build uses ${IDA_SDK_SRC_DIR}; "
       "delete the build directory or pass -DIDA_SDK_DIR= / -DIDA_SDK_SRC_DIR= explicitly")
   endif()
 endif()

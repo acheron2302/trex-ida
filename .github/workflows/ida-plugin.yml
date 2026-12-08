@@ -104,6 +104,10 @@ jobs:
               matrix.append({
                   "sdk_ref": ref,
                   "sdk_minor": minor,
+                  # A ref that names no IDA minor (a branch or a SHA, e.g. a manual
+                  # workflow_dispatch) cannot produce a plugin archive: the archive needs the
+                  # minor for its plugin name and idaVersions. Such a leg still builds.
+                  "package": "true" if m else "false",
                   "artifact_name": "trexida-windows-msvc-%s" % safe(ref),
               })
 
@@ -194,12 +198,14 @@ jobs:
           Write-Host "ok: no dynamic CRT / Python dependency"
 
       - name: Package the plugin archive
+        if: ${{ matrix.package == 'true' }}
         shell: pwsh
         run: |
           # One archive per IDA minor: the decompiler handshake compares a compile-time magic
           # against the running IDA, so a DLL built against one SDK tag does not load in another
-          # minor. The archive therefore carries its own plugin name (trexida-<minor>) and pins
-          # idaVersions to that minor, which is what the plugin repository expects.
+          # minor. The archive therefore carries its own plugin name (trexida-<major>-<minor>,
+          # e.g. trexida-9-4) and pins idaVersions to that minor, which is what the plugin
+          # repository expects. Legs whose SDK ref names no minor (a branch or a SHA) are skipped.
           $tagArgs = @()
           if ("${{ github.ref_type }}" -eq "tag") { $tagArgs = @("--tag", "${{ github.ref_name }}") }
           $refName = "${{ github.ref_name }}" -replace '[^A-Za-z0-9._-]', '_'
