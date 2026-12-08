@@ -218,7 +218,7 @@ jobs:
           case "$RUNNER_OS" in
             Windows)
               dll="$BUILD_DIR/trexida.dll"
-              test -f "$dll"
+              test -f "$b'dll'" || { echo "missing $b'dll'"; exit 1; }
               dumpbin /nologo /headers "$dll" | grep -q "8664 machine (x64)"
               echo "ok: x64 image"
               # A plugin must import from ida.dll only. A dependency on the VC redistributable or
@@ -237,7 +237,7 @@ jobs:
               ;;
             Linux)
               so="$BUILD_DIR/trexida.so"
-              test -f "$so"
+              test -f "$b'so'" || { echo "missing $b'so'"; exit 1; }
               readelf -h "$so" | grep -q "Advanced Micro Devices X86-64"
               echo "ok: x86-64 image"
               readelf -d "$so" | grep -q "libida.so"
@@ -250,11 +250,15 @@ jobs:
               ;;
             macOS)
               dylib="$BUILD_DIR/trexida.dylib"
-              test -f "$dylib"
+              test -f "$dylib" || { echo "missing $dylib"; exit 1; }
               archs=$(lipo -archs "$dylib")
               echo "ok: architectures $archs"
-              echo "$archs" | grep -qw x86_64
+              # arm64 only: the release targets Apple silicon, and the packaging script declares
+              # macos-aarch64 from this header.
               echo "$archs" | grep -qw arm64
+              if echo "$archs" | grep -qw x86_64; then
+                echo "$dylib carries x86_64 but the release is arm64 only"; exit 1
+              fi
               otool -L "$dylib" | grep -q "libida.dylib"
               echo "ok: links libida.dylib"
               # Mach-O prefixes C symbols with an underscore.
