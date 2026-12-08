@@ -19,6 +19,7 @@ Exit code 0 = propagation is observable and switchable.
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -29,18 +30,15 @@ IDAT = os.path.join(IDA, "idat.exe")
 DRIVE = os.path.join(HERE, "drive.py")
 FIXTURE = os.path.join(HERE, "interproc.exe")
 TARGETS = ("pass", "use_a", "use_b")
-DB_SUFFIXES = (".i64", ".id0", ".id1", ".id2", ".nam", ".til")
 
 
 def run_ida(out_dir, interproc):
     """One IDA session reconstructing types for all functions; returns (log, arg types)."""
-    for suffix in DB_SUFFIXES:
-        stale = FIXTURE + suffix
-        if os.path.exists(stale):
-            try:
-                os.remove(stale)
-            except OSError:
-                pass
+    # The fixture is copied into the run's own directory: the database files next to the shared
+    # fixture belong to whatever IDA session has it open, and a stale database from an earlier run
+    # makes IDA ask to overwrite it (in batch mode: fail).
+    fixture = os.path.join(out_dir, os.path.basename(FIXTURE))
+    shutil.copyfile(FIXTURE, fixture)
 
     env = dict(os.environ)
     env["TREXIDA_OP"] = "2"
@@ -50,7 +48,7 @@ def run_ida(out_dir, interproc):
         env["TREXIDA_INTERPROC"] = interproc
 
     log_path = os.path.join(out_dir, "trexida.log")
-    subprocess.run([IDAT, "-A", "-L" + log_path, "-S" + DRIVE, FIXTURE], env=env, cwd=out_dir,
+    subprocess.run([IDAT, "-A", "-L" + log_path, "-S" + DRIVE, fixture], env=env, cwd=out_dir,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1800)
 
     log = ""

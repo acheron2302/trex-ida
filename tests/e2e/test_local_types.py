@@ -36,13 +36,6 @@ def main():
             sys.exit("fixture build failed")
 
     out_dir = tempfile.mkdtemp(prefix="trexida-localtypes-")
-    for suffix in (".i64", ".id0", ".id1", ".id2", ".nam", ".til"):
-        stale = FIXTURE + suffix
-        if os.path.exists(stale):
-            try:
-                os.remove(stale)
-            except OSError:
-                pass
 
     # The fixture is copied into the run's own directory: the database files next to the
     # shared fixture belong to whatever IDA session has it open, and a stale database from an

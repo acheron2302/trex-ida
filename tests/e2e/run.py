@@ -26,13 +26,6 @@ FIXTURE = os.path.join(HERE, "fixture.exe")
 
 
 def run_ida(out_dir, fixture, op=2):
-    for suffix in (".i64", ".id0", ".id1", ".id2", ".nam", ".til"):
-        stale = FIXTURE + suffix
-        if os.path.exists(stale):
-            try:
-                os.remove(stale)
-            except OSError:
-                pass
     log = os.path.join(out_dir, "ida.log")
     env = dict(os.environ)
     env["TREXIDA_OUTPUT_DIR"] = out_dir
