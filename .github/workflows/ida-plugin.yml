@@ -218,7 +218,7 @@ jobs:
           case "$RUNNER_OS" in
             Windows)
               dll="$BUILD_DIR/trexida.dll"
-              test -f "$b'dll'" || { echo "missing $b'dll'"; exit 1; }
+              test -f "$dll" || { echo "missing $dll"; exit 1; }
               dumpbin /nologo /headers "$dll" | grep -q "8664 machine (x64)"
               echo "ok: x64 image"
               # A plugin must import from ida.dll only. A dependency on the VC redistributable or
@@ -237,7 +237,7 @@ jobs:
               ;;
             Linux)
               so="$BUILD_DIR/trexida.so"
-              test -f "$b'so'" || { echo "missing $b'so'"; exit 1; }
+              test -f "$so" || { echo "missing $so"; exit 1; }
               readelf -h "$so" | grep -q "Advanced Micro Devices X86-64"
               echo "ok: x86-64 image"
               readelf -d "$so" | grep -q "libida.so"
