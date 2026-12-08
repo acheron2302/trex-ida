@@ -25,6 +25,7 @@ import argparse
 import json
 import os
 import re
+import struct
 import sys
 import zipfile
 
@@ -38,16 +39,18 @@ VERSION_RE = re.compile(r'return\s+"(\d+\.\d+\.\d+)"\s*;')
 # "9.4\n" would pass and end up inside the plugin name and the archive file name.
 IDA_MINOR_RE = re.compile(r"\A\d+\.\d+\Z")
 
-# Archive file name -> the platforms that binary serves. The macOS binary must be a universal
-# `.dylib`: the packaging spec says the per-architecture `_x86_64.dylib` / `_aarch64.dylib` names
-# are "not yet supported by IDA" and that `.dylib` "must be used for macOS currently".
-BINARY_PLATFORMS = {
-    "trexida.dll": ["windows-x86_64"],
-    "trexida.so": ["linux-x86_64"],
-    "trexida.dylib": ["macos-x86_64", "macos-aarch64"],
-}
+# Archive file name -> the platform(s) its header says it serves. The macOS entry is resolved from
+# the Mach-O header: the packaging spec names `_x86_64.dylib` / `_aarch64.dylib` for single-arch
+# macOS binaries but says IDA does not support them yet, so the archive always carries
+# `trexida.dylib` and the platform list reflects the slices it actually holds.
+BINARY_NAMES = ("trexida.dll", "trexida.so", "trexida.dylib")
 # The spec's platform values, in the order the archived metadata lists them.
 PLATFORM_ORDER = ["windows-x86_64", "linux-x86_64", "macos-x86_64", "macos-aarch64"]
+
+PE_MACHINE_X86_64 = 0x8664
+ELF_MACHINE_X86_64 = 62
+MACHO_CPU_X86_64 = 0x01000007
+MACHO_CPU_ARM64 = 0x0100000C
 
 
 def fail(message):
@@ -101,14 +104,87 @@ def check_tag(tag, version):
          % (tag, version, version, "v" + version))
 
 
+def pe_platforms(path):
+    """Platform a PE image serves, from its header (catches a wrong or 32-bit binary)."""
+    with open(path, "rb") as f:
+        dos = f.read(0x40)
+        if len(dos) < 0x40 or dos[:2] != b"MZ":
+            fail("%s is not a PE image (no MZ header)" % path)
+        pe_off = struct.unpack_from("<I", dos, 0x3C)[0]
+        f.seek(pe_off)
+        pe = f.read(6)
+    if len(pe) < 6 or pe[:4] != b"PE\0\0":
+        fail("%s has no PE signature" % path)
+    machine = struct.unpack_from("<H", pe, 4)[0]
+    if machine != PE_MACHINE_X86_64:
+        fail("%s is a PE image for machine %#x, expected x86-64 (%#x)"
+             % (path, machine, PE_MACHINE_X86_64))
+    return ["windows-x86_64"]
+
+
+def elf_platforms(path):
+    """Platform an ELF image serves, from its header."""
+    with open(path, "rb") as f:
+        head = f.read(20)
+    if len(head) < 20 or head[:4] != b"\x7fELF":
+        fail("%s is not an ELF image" % path)
+    if head[4] != 2:
+        fail("%s is not a 64-bit ELF image" % path)
+    if head[5] != 1:
+        fail("%s is not a little-endian ELF image" % path)
+    machine = struct.unpack_from("<H", head, 18)[0]
+    if machine != ELF_MACHINE_X86_64:
+        fail("%s is an ELF image for machine %d, expected x86-64 (%d)"
+             % (path, machine, ELF_MACHINE_X86_64))
+    return ["linux-x86_64"]
+
+
+def macho_platforms(path):
+    """Every platform the Mach-O file serves: one per slice, fat or thin."""
+    with open(path, "rb") as f:
+        head = f.read(8)
+        if len(head) < 8:
+            fail("%s is too short to be a Mach-O file" % path)
+        magic_be = struct.unpack(">I", head[:4])[0]
+        if magic_be in (0xCAFEBABE, 0xCAFEBABF):
+            fat64 = magic_be == 0xCAFEBABF
+            count = struct.unpack(">I", head[4:8])[0]
+            if count == 0 or count > 16:
+                fail("%s declares %d architecture(s) in its fat header" % (path, count))
+            stride = 32 if fat64 else 20
+            cpus = []
+            for index in range(count):
+                f.seek(8 + index * stride)
+                blob = f.read(4)
+                if len(blob) < 4:
+                    fail("%s has a truncated fat header" % path)
+                cpus.append(struct.unpack(">i", blob)[0])
+        else:
+            magic = struct.unpack("<I", head[:4])[0]
+            if magic not in (0xFEEDFACE, 0xFEEDFACF):
+                fail("%s is not a Mach-O file (magic %#x)" % (path, magic))
+            cpus = [struct.unpack("<i", head[4:8])[0]]
+    out = []
+    for cpu in cpus:
+        if cpu == MACHO_CPU_ARM64:
+            platform = "macos-aarch64"
+        elif cpu == MACHO_CPU_X86_64:
+            platform = "macos-x86_64"
+        else:
+            fail("%s holds an unexpected Mach-O cputype %#x" % (path, cpu))
+        if platform not in out:
+            out.append(platform)
+    return out
+
+
 def collect_binaries(paths):
     """Map archive file name -> source path, rejecting anything the spec cannot install."""
     binaries = {}
     for path in paths:
         name = os.path.basename(path)
-        if name not in BINARY_PLATFORMS:
+        if name not in BINARY_NAMES:
             fail("the binary must be named one of %s, got %r"
-                 % (", ".join(sorted(BINARY_PLATFORMS)), name))
+                 % (", ".join(BINARY_NAMES), name))
         if name in binaries:
             fail("%s was given twice" % name)
         if not os.path.exists(path):
@@ -118,9 +194,15 @@ def collect_binaries(paths):
 
 
 def platforms_for(binaries):
+    """Platforms the archive covers, from each binary's own header."""
     present = set()
-    for name in binaries:
-        present.update(BINARY_PLATFORMS[name])
+    for name, path in binaries.items():
+        if name == "trexida.dll":
+            present.update(pe_platforms(path))
+        elif name == "trexida.so":
+            present.update(elf_platforms(path))
+        else:
+            present.update(macho_platforms(path))
     return [p for p in PLATFORM_ORDER if p in present]
 
 

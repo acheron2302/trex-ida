@@ -173,12 +173,13 @@ the running IDA. The archives are attached to the GitHub releases of this reposi
 name is the install directory, so it may only hold letters, digits, underscores and hyphens —
 the minor's dot is written as a hyphen (`trexida-9-4`), which is what `hcli plugin lint` accepts.
 
-Each archive is *fat*: it holds `trexida.dll`, `trexida.so` and one universal `trexida.dylib` next
-to a single `ida-plugin.json`. `entryPoint` is the bare `trexida`, so IDA appends the extension of
-the platform it runs on, and `platforms` lists exactly the platforms the archive carries. The
-macOS binary must be the universal `.dylib` — the packaging spec says the per-architecture
-`_x86_64.dylib` / `_aarch64.dylib` names are not supported by IDA yet.
-
+Each archive is *fat*: it holds `trexida.dll`, `trexida.so` and `trexida.dylib` next to a single
+`ida-plugin.json`. `entryPoint` is the bare `trexida` (IDA appends the extension of the platform it
+runs on), and `platforms` lists exactly the platforms the archive carries. The macOS binary keeps
+the plain `trexida.dylib` name because IDA does not support the per-architecture `_x86_64.dylib` /
+`_aarch64.dylib` names yet, and it ships arm64-only, so its `platforms` entry is `macos-aarch64`.
+`scripts/package_plugin.py` reads each binary's own header, so an archive can only advertise the
+architectures it actually contains.
 ### `no decompiler available`
 
 The plugin calls `init_hexrays_plugin()`, which broadcasts a magic number and expects the installed
@@ -343,8 +344,7 @@ survive inlining).
 
 `.github/workflows/ida-plugin.yml` runs the IDA-free half of this on every push. It discovers the
 newest public SDK tag per minor (9.2 upward), builds the plugin on **Windows, Linux and macOS**
-for each of them (Ninja + MSVC / GCC / AppleClang; the macOS leg produces the universal
-`trexida.dylib`), runs the unit tests on every platform, and checks the produced binary per
+for each of them (Ninja + MSVC / GCC / AppleClang; the macOS leg produces an arm64-only `trexida.dylib`.dylib`), runs the unit tests on every platform, and checks the produced binary per
 platform — `dumpbin` on Windows (x64 image, imports `ida.dll`, no dynamic CRT/Python/Qt
 dependency), `readelf`/`nm` on Linux and `lipo`/`otool`/`nm` on macOS, each asserting that the
 plugin exports `PLUGIN`. A `package` job then assembles one fat archive per IDA minor from the

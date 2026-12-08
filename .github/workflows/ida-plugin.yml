@@ -55,13 +55,14 @@ jobs:
 
           tag_re = re.compile(r"^v(\d+)\.(\d+)(?:\.(\d+))?(?:-([A-Za-z0-9.]+))?$")
 
-          # One build leg per platform IDA ships on. macOS is a single leg that produces the
-          # universal binary the packaging spec requires ("you must use .dylib for macOS
-          # currently"; the per-architecture names are not supported by IDA yet).
+          # One build leg per platform IDA ships on. macOS is arm64-only: the release targets
+          # Apple silicon, so the leg builds natively on the arm64 `macos-latest` runner and the
+          # archive carries one arm64 `trexida.dylib` (the packaging script reads its Mach-O
+          # header and declares macos-aarch64 only).
           PLATFORMS = [
               {"os": "windows-2022", "platform": "windows-x86_64", "ext": "dll"},
               {"os": "ubuntu-latest", "platform": "linux-x86_64", "ext": "so"},
-              {"os": "macos-13", "platform": "macos-universal", "ext": "dylib"},
+              {"os": "macos-latest", "platform": "macos-arm64", "ext": "dylib"},
           ]
 
 
@@ -188,24 +189,19 @@ jobs:
         shell: bash
         run: |
           set -eo pipefail
-          # IDA_INSTALL_DIR is forced empty: the build's post-build step deploys to
-          # $IDADIR/plugins, and a runner that happens to define IDADIR must not pull the build
-          # towards a nonexistent IDA installation.
-          #
-          # macOS builds one universal binary: the SDK stubs are merged with lipo at configure
-          # time, so the archive ships a single trexida.dylib that IDA loads on both architectures.
-          if [ "$RUNNER_OS" = "macOS" ]; then
-            cmake -S . -B "$BUILD_DIR" -G Ninja \
-              -DCMAKE_BUILD_TYPE=Release \
-              -DIDA_SDK_DIR="$SDK_DIR" \
-              -DIDA_INSTALL_DIR="" \
-              "-DCMAKE_OSX_ARCHITECTURES=x86_64;arm64"
-          else
-            cmake -S . -B "$BUILD_DIR" -G Ninja \
-              -DCMAKE_BUILD_TYPE=Release \
-              -DIDA_SDK_DIR="$SDK_DIR" \
-              -DIDA_INSTALL_DIR=""
+          # macOS ships arm64 only: fail loudly if `macos-latest` ever stops being an Apple silicon
+          # runner, instead of silently producing an Intel binary that the archive would then
+          # advertise as aarch64.
+          if [ "$RUNNER_OS" = "macOS" ] && [ "$(uname -m)" != "arm64" ]; then
+            echo "macos-latest must be an arm64 runner, got $(uname -m)"; exit 1
           fi
+          # IDA_INSTALL_DIR is forced empty: the build's post-build step deploys to $IDADIR/plugins,
+          # and a runner that happens to define IDADIR must not pull the build towards a
+          # nonexistent IDA installation.
+          cmake -S . -B "$BUILD_DIR" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DIDA_SDK_DIR="$SDK_DIR" \
+            -DIDA_INSTALL_DIR=""
 
       - name: Build (Release)
         shell: bash
