@@ -1,7 +1,7 @@
 #pragma once
 
-// Internal, IDA-free API shared by the STL recogniser's engine, method files and indexes.
-// Not part of the public `stl_id.hpp` surface.
+// Internal, IDA-free API shared by the STL recogniser's engine, method files
+// and indexes. Not part of the public `stl_id.hpp` surface.
 
 #include "stl_id.hpp"
 
@@ -19,22 +19,19 @@ namespace trex::interproc::detail {
 
 using StlCandidateRows = std::vector<std::pair<size_t, StlIdCandidate>>;
 
-struct StlRefEntry
-{
+struct StlRefEntry {
   const StlRefRow *row;
   size_t index;
 };
 
 constexpr size_t kStlMethodCount = static_cast<size_t>(StlIdMethod::Count);
 
-struct StlCollapsed
-{
+struct StlCollapsed {
   StlIdCandidate candidate;
   bool element_unverified = false;
 };
 
-struct StlRunIndexes
-{
+struct StlRunIndexes {
   std::map<uint64_t, size_t> feature_index;
   std::map<uint64_t, std::vector<uint64_t>> feature_callers;
   std::map<uint64_t, std::vector<uint64_t>> ref_callers;
@@ -45,20 +42,18 @@ struct StlRunIndexes
 };
 
 /// Pure name parsing/classification cache. Keys are raw names.
-class StlNameCache
-{
-public:
+class StlNameCache {
+ public:
   StlNameInfo parse(const std::string &name) const;
   std::string class_of(const std::string &name) const;
   std::string_view class_of_view(const std::string &name) const;
 
-private:
+ private:
   mutable std::map<std::string, StlNameInfo> parsed_;
   mutable std::map<std::string, std::string> classes_;
 };
 
-struct StlMethodContext
-{
+struct StlMethodContext {
   const std::vector<StlFuncFeatures> &features;
   StlDbFacts &facts;
   const std::vector<StlRefRow> &refs;
@@ -69,8 +64,7 @@ struct StlMethodContext
   StlNameCache names;
 };
 
-struct KnState
-{
+struct KnState {
   std::vector<std::string> containers;
   std::vector<std::string> members;
   std::string name;
@@ -82,8 +76,7 @@ struct KnState
   void add_member(const std::string &m);
 };
 
-struct StlBehaviourSignature
-{
+struct StlBehaviourSignature {
   uint32_t arg_count;
   uint32_t ret_width;
   std::set<int64_t> offsets;
@@ -91,8 +84,7 @@ struct StlBehaviourSignature
   std::set<std::string> callee_classes;
 };
 
-struct SimSig
-{
+struct SimSig {
   std::vector<int64_t> offsets;
   std::vector<std::string> strings;
   std::vector<std::string_view> callee_classes;
@@ -110,17 +102,20 @@ StlNameInfo parse_demangled(const std::string &n);
 // ------------------------------------------------------------ shared helpers
 std::string known_token_for_name(const std::string &raw_name);
 std::string class_of_name(const std::string &name, StlNameCache &cache);
-void remember_known_class(StlMethodContext &ctx, uint64_t ea, const std::string &token);
+void remember_known_class(StlMethodContext &ctx, uint64_t ea,
+                          const std::string &token);
 const StlFuncFeatures *feature_by_ea(const StlMethodContext &ctx, uint64_t ea);
 bool destructor_like(const StlMethodContext &ctx, const StlFuncFeatures &f);
 void seed_state(KnState &ks, const StlIdCandidate &c);
-StlIdCandidate state_to_candidate(const KnState &ks, const std::string &evidence,
+StlIdCandidate state_to_candidate(const KnState &ks,
+                                  const std::string &evidence,
                                   double confidence);
-bool bytes_match(const StlFuncFeatures &f, const StlRefRow &r, uint32_t max_mismatch,
-                 uint32_t &mismatches);
+bool bytes_match(const StlFuncFeatures &f, const StlRefRow &r,
+                 uint32_t max_mismatch, uint32_t &mismatches);
 bool callee_check(const std::set<std::string> &target_names,
                   const std::set<std::string> &ref_names);
-StlBehaviourSignature feature_behaviour(const StlMethodContext &ctx, const StlFuncFeatures &f);
+StlBehaviourSignature feature_behaviour(const StlMethodContext &ctx,
+                                        const StlFuncFeatures &f);
 StlBehaviourSignature ref_behaviour(const StlRefRow &r, StlNameCache &cache);
 bool behaviour_match(const StlBehaviourSignature &target,
                      const StlBehaviourSignature &ref);
@@ -154,17 +149,19 @@ using StlCollapsedByMethod =
     std::array<std::vector<std::optional<StlCollapsed>>, kStlMethodCount>;
 
 StlCollapsedByMethod collapse_stl_candidates(
-    const std::vector<StlFuncFeatures> &features, const std::vector<StlIdMethod> &enabled,
-    const std::array<StlCandidateRows, kStlMethodCount> &candidates, StlNameCache &names);
+    const std::vector<StlFuncFeatures> &features,
+    const std::vector<StlIdMethod> &enabled,
+    const std::array<StlCandidateRows, kStlMethodCount> &candidates,
+    StlNameCache &names);
 
 void append_stl_method_rows(const std::vector<StlFuncFeatures> &features,
                             const std::vector<StlIdMethod> &enabled,
-                            const StlCollapsedByMethod &collapsed, StlIdStats &stats,
-                            std::vector<StlIdRow> &report);
+                            const StlCollapsedByMethod &collapsed,
+                            StlIdStats &stats, std::vector<StlIdRow> &report);
 
 void append_stl_fused_rows(const std::vector<StlFuncFeatures> &features,
                            const std::vector<StlIdMethod> &enabled,
-                           const StlCollapsedByMethod &collapsed, StlIdStats &stats,
-                           std::vector<StlIdRow> &report);
+                           const StlCollapsedByMethod &collapsed,
+                           StlIdStats &stats, std::vector<StlIdRow> &report);
 
-} // namespace trex::interproc::detail
+}  // namespace trex::interproc::detail

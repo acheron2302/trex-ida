@@ -9,24 +9,19 @@ namespace trex::interproc {
 namespace {
 
 template <typename T, typename F>
-std::string join_list(const std::vector<T> &items, F to_string)
-{
-  if ( items.empty() )
-    return "-";
+std::string join_list(const std::vector<T> &items, F to_string) {
+  if (items.empty()) return "-";
   std::string out;
-  for ( size_t i = 0; i < items.size(); ++i )
-  {
-    if ( i != 0 )
-      out.push_back('|');
+  for (size_t i = 0; i < items.size(); ++i) {
+    if (i != 0) out.push_back('|');
     out += detail::escape_item(to_string(items[i]));
   }
   return out;
 }
 
-} // namespace
+}  // namespace
 
-std::string serialize_stl_row(const StlFuncFeatures &f)
-{
+std::string serialize_stl_row(const StlFuncFeatures &f) {
   const StlNameInfo gt = parse_stl_name(f.name);
   std::array<std::string, detail::kStlDbColumnCount> cols;
   using C = detail::StlDbColumn;
@@ -68,25 +63,21 @@ std::string serialize_stl_row(const StlFuncFeatures &f)
   cols[detail::col(C::Pattern)] = detail::pattern_of(f);
 
   std::string out;
-  for ( size_t i = 0; i < cols.size(); ++i )
-  {
-    if ( i != 0 )
-      out.push_back('\t');
+  for (size_t i = 0; i < cols.size(); ++i) {
+    if (i != 0) out.push_back('\t');
     out += cols[i];
   }
   return out;
 }
 
-std::string serialize_stl_db(const std::vector<StlFuncFeatures> &features)
-{
+std::string serialize_stl_db(const std::vector<StlFuncFeatures> &features) {
   std::string out = stl_db_header();
   out.push_back('\n');
-  for ( const StlFuncFeatures &f : features )
-  {
+  for (const StlFuncFeatures &f : features) {
     out += serialize_stl_row(f);
     out.push_back('\n');
   }
   return out;
 }
 
-} // namespace trex::interproc
+}  // namespace trex::interproc

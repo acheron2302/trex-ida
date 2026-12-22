@@ -13,4 +13,4 @@ std::string export_directory();
 std::string export_base_path();
 void write_text_file(const std::string &path, const std::string &text);
 
-} // namespace trexida::plugin
+}  // namespace trexida::plugin

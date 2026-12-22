@@ -9,8 +9,7 @@
 namespace trex::interproc::detail {
 
 /// Fixed column order of the reference / ground-truth TSV.
-enum class StlDbColumn : size_t
-{
+enum class StlDbColumn : size_t {
   Ea = 0,
   Name,
   Auto,
@@ -41,10 +40,7 @@ enum class StlDbColumn : size_t
 
 constexpr size_t kStlDbColumnCount = static_cast<size_t>(StlDbColumn::Count);
 
-constexpr size_t col(StlDbColumn column)
-{
-  return static_cast<size_t>(column);
-}
+constexpr size_t col(StlDbColumn column) { return static_cast<size_t>(column); }
 
 std::string hex_ea(uint64_t ea);
 bool parse_hex_ea(const std::string &s, uint64_t &out);
@@ -57,4 +53,4 @@ std::vector<std::string> split_tabs(const std::string &line);
 bool parse_bool(const std::string &s, bool &out);
 int hex_digit(char c);
 
-} // namespace trex::interproc::detail
+}  // namespace trex::interproc::detail

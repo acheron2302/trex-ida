@@ -2,30 +2,23 @@
 
 namespace trex::interproc::detail {
 
-// ------------------------------------------------------------------ method 8: symbol
-StlCandidateRows method_symbol(StlMethodContext &ctx)
-{
+// ------------------------------------------------------------------ method 8:
+// symbol
+StlCandidateRows method_symbol(StlMethodContext &ctx) {
   StlCandidateRows out;
-  for ( size_t i = 0; i < ctx.features.size(); ++i )
-  {
+  for (size_t i = 0; i < ctx.features.size(); ++i) {
     const StlFuncFeatures &f = ctx.features[i];
-    if ( f.auto_name )
-      continue;
+    if (f.auto_name) continue;
     const StlNameInfo info = ctx.names.parse(f.name);
-    if ( info.is_stl )
-    {
-      if ( info.member == "operator new" || info.member == "operator delete" )
-      {
+    if (info.is_stl) {
+      if (info.member == "operator new" || info.member == "operator delete") {
         remember_known_class(ctx, f.ea, info.member);
         continue;
       }
-      if ( f.is_libfunc )
-        continue;
-      if ( !info.member.empty() )
-      {
+      if (f.is_libfunc) continue;
+      if (!info.member.empty()) {
         StlIdCandidate c;
-        if ( !info.container.empty() )
-          c.containers.push_back(info.container);
+        if (!info.container.empty()) c.containers.push_back(info.container);
         c.members.push_back(info.member);
         c.element = info.element;
         c.name = f.name;
@@ -36,10 +29,9 @@ StlCandidateRows method_symbol(StlMethodContext &ctx)
       continue;
     }
     const std::string tok = known_token_for_name(f.name);
-    if ( !tok.empty() )
-      remember_known_class(ctx, f.ea, tok);
+    if (!tok.empty()) remember_known_class(ctx, f.ea, tok);
   }
   return out;
 }
 
-} // namespace trex::interproc::detail
+}  // namespace trex::interproc::detail
