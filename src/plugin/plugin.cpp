@@ -42,6 +42,10 @@
 
 #include "ida_types.hpp"
 #include "type_plan.hpp"
+#include "ida_common.hpp"
+#include "ida_stl_features.hpp"
+#include "plugin_runtime.hpp"
+#include "plugin_stl_id.hpp"
 
 
 // The inference core (structural + aggregate analysis + output) is gated while it is being
@@ -55,16 +59,25 @@
 #include "trex/c_type_printer.hpp"
 #include "analysis/interproc.hpp"
 #endif
+#include "analysis/stl_id.hpp"
+
+using trexida::plugin::all_scope_functions;
+using trexida::plugin::export_base_path;
+using trexida::plugin::run_stl_id;
+using trexida::plugin::run_stl_id_rename_all;
+using trexida::plugin::write_text_file;
 
 /// Single entry point shared by the plugin menu, the registered actions and IDAPython.
 bool idaapi trexida_run(size_t arg);
 
 namespace {
 
+using trex::ida::transfers_to_other_function;
+
 /// run() argument values (also used by ida_idaapi.load_and_run_plugin).
 ///
 /// The three reconstruction scopes apply the inferred types to the database themselves, so there
-/// is no separate "apply" action: the numbers are contiguous 0..7 and never change meaning.
+/// is no separate "apply" action: the numbers are contiguous 0..10 and never change meaning.
 enum run_arg_t
 {
   ARG_PROBE = 0,
@@ -75,6 +88,9 @@ enum run_arg_t
   ARG_LIFT = 5,
   ARG_INTERPROC = 6,
   ARG_INFER_CURRENT_DEEP = 7,
+  ARG_STL_ID = 8,
+  ARG_STL_RENAME_ALL = 9,
+  ARG_STL_PIPELINE = 10,
 };
 /// Inter-procedural type propagation: joins the types of variables linked by a direct call with
 /// those of the callee's parameters/returned value, aggregating across call sites (upstream paper,
@@ -151,29 +167,6 @@ struct msg_printer_t : public vd_printer_t
     return (int)total;
   }
 };
-
-/// Does the code reference at `ea` name a function outside `fn` that the call-graph walk should
-/// descend into?
-///
-/// A `call` targets the callee's entry, and so does a *tail call* -- a `jmp` to another function's
-/// entry, which is how a compiler ends a function and how the CRT hands control to the next stage
-/// (`start` tail-jumps to `__scrt_common_main_seh`, which is in turn how `main` is reached). An
-/// `is_call_insn` test misses every tail call and truncates the walk to the root's direct calls.
-///
-/// The reference itself is a better discriminator than the mnemonic: a callee's entry resolves to a
-/// function that *starts* there and is not `fn`, whereas a loop back-edge or a switch case resolves
-/// to an interior address of `fn` and is rejected. That also keeps the walk working on IDPs whose
-/// mnemonics we would otherwise have to enumerate.
-bool transfers_to_other_function(ea_t ea, const func_t *fn)
-{
-  for ( ea_t ref = get_first_fcref_from(ea); ref != BADADDR; ref = get_next_fcref_from(ea, ref) )
-  {
-    const func_t *callee = get_func(ref);
-    if ( callee != nullptr && callee->start_ea == ref && callee->start_ea != fn->start_ea )
-      return true;
-  }
-  return false;
-}
 
 /// The function the user is working on: $TREXIDA_PROBE_EA if set, else the function under the
 /// cursor, else -- when there is no cursor -- the entry point, else the first function.
@@ -407,18 +400,6 @@ std::vector<func_t *> deep_scope_functions(func_t *root)
 }
 
 
-std::vector<func_t *> all_scope_functions()
-{
-  std::vector<func_t *> out;
-  for ( size_t i = 0, n = get_func_qty(); i < n; ++i )
-  {
-    func_t *f = getn_func(i);
-    if ( f != nullptr && f->size() > 0 )
-      out.push_back(f);
-  }
-  return out;
-}
-
 /// Lift the given functions and print the IL plus the variable/base-type report. Also validates
 /// every emitted instruction with the ported `try_confirm_valid`.
 void run_lift(const std::vector<func_t *> &functions, bool print_il)
@@ -651,66 +632,6 @@ std::string build_report_tsv(const std::vector<trex::ida::VariableRow> &rows,
     out += "\n";
   }
   return out;
-}
-
-/// Directory that receives exported files: `$TREXIDA_OUTPUT_DIR` when set (headless runs), else
-/// the directory holding the database.
-std::string export_directory()
-{
-  qstring dir;
-  if ( qgetenv("TREXIDA_OUTPUT_DIR", &dir) && !dir.empty() )
-  {
-    std::string d = dir.c_str();
-    for ( char &c : d )
-    {
-      if ( c == '\\' )
-        c = '/';
-    }
-    while ( d.size() > 1 && d.back() == '/' )
-      d.pop_back();
-    return d;
-  }
-
-  const char *idb = get_path(PATH_TYPE_IDB);
-  std::string base = idb != nullptr ? idb : "trex";
-  for ( char &c : base )
-  {
-    if ( c == '\\' )
-      c = '/';
-  }
-  size_t slash = base.find_last_of('/');
-  return slash == std::string::npos ? std::string(".") : base.substr(0, slash);
-}
-
-/// Base path for the exported files: "<dir>/<database name without extension>".
-std::string export_base_path()
-{
-  const char *idb = get_path(PATH_TYPE_IDB);
-  std::string name = idb != nullptr ? idb : "trex";
-  for ( char &c : name )
-  {
-    if ( c == '\\' )
-      c = '/';
-  }
-  size_t slash = name.find_last_of('/');
-  name = slash == std::string::npos ? name : name.substr(slash + 1);
-  size_t dot = name.find_last_of('.');
-  if ( dot != std::string::npos && dot != 0 )
-    name = name.substr(0, dot);
-
-  return export_directory() + "/" + name;
-}
-
-void write_text_file(const std::string &path, const std::string &text)
-{
-  std::ofstream f(path, std::ios::binary);
-  if ( !f )
-  {
-    warning("TRex: could not write %s", path.c_str());
-    return;
-  }
-  f.write(text.data(), (std::streamsize)text.size());
-  msg("[trexida] wrote %s\n", path.c_str());
 }
 
 void export_run(const LastRun &run)
@@ -1316,7 +1237,6 @@ void show_last_run()
 
 #endif // TREX_HAVE_INFERENCE
 
-
 /// Modal chooser shown when the user picks the plugin's own "Edit/Plugins" entry. Lists every
 /// `kTrexOps` row: action name + description, both columns wide enough for the tooltip text.
 
@@ -1337,7 +1257,7 @@ struct trex_action_handler_t : public action_handler_t
   }
 };
 
-enum { NUM_ACTIONS = 8 };
+enum { NUM_ACTIONS = 11 };
 
 /// The operations the plugin offers, in the order they are listed in the menu/chooser. Single
 /// source of truth: `init()` registers one action per entry, and the modal chooser (shown when
@@ -1380,6 +1300,19 @@ const std::array<trex_op_t, NUM_ACTIONS> kTrexOps = { {
   { "trexida:probe", "TRex: probe microcode (diagnostics)",
     "Probe microcode (diagnostics)",
     "Print microcode maturity and lvar diagnostics for one function", ARG_PROBE },
+  { "trexida:stl_id", "TRex: recognize STL library functions",
+    "Recognize STL library functions",
+    "Identify C++ standard-library functions without symbols, name them and write "
+    "<db>.trex.stl.tsv", ARG_STL_ID },
+  { "trexida:stl_id_rename_all", "TRex: match & rename STL functions (all methods)",
+    "Match & rename STL (all methods)",
+    "Run all nine STL recognizers, rename every function the fused row or an agreeing "
+    "per-method row names (never over a non-auto name), write <db>.trex.stl.tsv and "
+    "<db>.trex.stl.rename.tsv", ARG_STL_RENAME_ALL },
+  { "trexida:stl_pipeline", "TRex: STL pipeline: match, rename & reconstruct types",
+    "STL pipeline (match, rename, types)",
+    "Match & rename STL functions with all methods, then reconstruct and apply types for every "
+    "function so the recovered names feed the standard-library layout prior", ARG_STL_PIPELINE },
 } };
 
 /// Modal chooser shown when the user picks the plugin's own "Edit/Plugins" entry. Lists every
@@ -1422,6 +1355,9 @@ trex_action_handler_t &handler_for(size_t arg)
     trex_action_handler_t(ARG_LIFT),
     trex_action_handler_t(ARG_INTERPROC),
     trex_action_handler_t(ARG_INFER_CURRENT_DEEP),
+    trex_action_handler_t(ARG_STL_ID),
+    trex_action_handler_t(ARG_STL_RENAME_ALL),
+    trex_action_handler_t(ARG_STL_PIPELINE),
   };
   return arg < NUM_ACTIONS ? handlers[arg] : handlers[ARG_PROBE];
 }
@@ -1468,6 +1404,22 @@ bool idaapi trexida_run(size_t arg)
       case ARG_LIFT:
 
         run_lift(current_scope_functions(), true);
+        return true;
+      case ARG_STL_ID:
+        run_stl_id();
+        return true;
+      case ARG_STL_RENAME_ALL:
+        run_stl_id_rename_all();
+        return true;
+      case ARG_STL_PIPELINE:
+        run_stl_id_rename_all();
+#if TREX_HAVE_INFERENCE
+        clear_cached_cfuncs();               // hexrays.hpp:8467 — drop cfuncs cached before the renames
+        if ( run_inference(all_scope_functions()) )
+          run_apply();
+#else
+        msg("[trexida] stl pipeline: inference unavailable in this build; names applied only\n");
+#endif
         return true;
 #if TREX_HAVE_INFERENCE
       case ARG_INFER_CURRENT:
@@ -1574,6 +1526,16 @@ static bool decompiler_available(qstring &diagnosis)
 static plugmod_t *idaapi init()
 {
   g_interproc = interproc_enabled_by_env();
+
+  {
+    qstring disable_ida_flirt;
+    if ( qgetenv("TREXIDA_DISABLE_IDA_FLIRT", &disable_ida_flirt)
+      && std::string(disable_ida_flirt.c_str()) == "1" )
+    {
+      inf_set_use_flirt(false);
+      msg("[trexida] built-in FLIRT signature autoload disabled by TREXIDA_DISABLE_IDA_FLIRT\n");
+    }
+  }
 
   qstring diagnosis;
   if ( !decompiler_available(diagnosis) )

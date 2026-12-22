@@ -199,7 +199,7 @@ IDAPython as `ida_idaapi.load_and_run_plugin("trexida", <arg>)`, which is how th
 drive them.
 
 Right-clicking inside the pseudocode view adds a **TRex** submenu to the context menu, holding
-the same eight operations; the two diagnostics rows sit one level deeper under **Diagnostics**.
+the same eleven operations; the two diagnostics rows sit one level deeper under **Diagnostics**.
 The actions are the very ones registered for the menu, so both surfaces always stay in sync.
 
 Clicking the plugin's own **Edit/Plugins** entry (or running `trexida` with no argument from a
@@ -215,6 +215,9 @@ mode `run(0)` keeps the diagnostics-probe meaning (no chooser is available headl
 | Dump IL of current function (diagnostics) | `5` | Prints the lifted IL and the variable/base-type report, and validates every emitted instruction. |
 | Toggle inter-procedural propagation | `6` | Flips the propagation pass for the next reconstruction. |
 | Reconstruct & apply types (current function + call tree) | `7` | Like arg `1`, but walks the function's call tree transitively (capped at 256 functions) so inter-procedural propagation reaches the deeper callees too. |
+| Recognize STL library functions | `8` | Identify C++ standard-library functions without symbols, name them and write `<database>.trex.stl.tsv` (plus `<database>.trex.stl.rename.tsv`). |
+| Match & rename STL functions (all methods) | `9` | Run all nine STL recognizers, rename every function the fused row or an agreeing per-method row names (never over a non-auto name), write `<database>.trex.stl.tsv` and `<database>.trex.stl.rename.tsv`. |
+| STL pipeline: match, rename & reconstruct types | `10` | Match & rename STL functions with all methods, then reconstruct and apply types for every function so the recovered names feed the standard-library layout prior. |
 | Probe microcode (diagnostics) | `0` | Prints the decompiler version, the maturity level each request returns and the lvars of one function. In `-A` batch mode `run(0)` keeps this meaning; in the GUI the plugin's own **Edit/Plugins** entry opens the chooser described above instead. |
 
 ### Environment variables
@@ -227,6 +230,13 @@ mode `run(0)` keeps the diagnostics-probe meaning (no chooser is available headl
 | `TREXIDA_PROBE_NAME` | Name of the function to work on; used when `TREXIDA_PROBE_EA` is unset or does not resolve to a function. |
 | `TREXIDA_ROUNDING` | `greedy` selects the upstream-greedy rounding (byte-for-byte the Rust original), anything else the exact weighted-precision cover the port uses by default. |
 | `TREXIDA_GLOBAL_CLOSURE` | Any non-empty value other than `0` enables the graph closure: types are propagated across classes that no direct call edge links. |
+| `TREXIDA_STL_ID` | STL method selection for arg `8`: comma-separated method names, `all`, or unset for the default set. Ignored by args `9`/`10`, which always enable all nine methods. |
+| `TREXIDA_STL_ID_APPLY` | `0` makes arg `8` report-only (no renames); default applies. Ignored by args `9`/`10`, which always rename. |
+| `TREXIDA_STL_ID_MODE` | `recognize` (default) or `export-db` (write `<database>.trex.stlref.tsv` from the current names and apply nothing). Args `9`/`10` ignore it. |
+| `TREXIDA_STL_ID_MICROCODE` | `0` collects STL features from tier A only (no Hex-Rays microcode pass). |
+| `TREXIDA_STL_REF` | Path to the STL reference database (`.tsv`); unset in headless sessions skips bytesig/string/callgraph/similarity. In the GUI, unset prompts with a file dialog. |
+| `TREXIDA_STL_SIG` | Path to a FLIRT `.sig` for the STL pass; unset skips FLIRT. In the GUI, unset prompts with a file dialog (optional). |
+| `TREXIDA_DISABLE_IDA_FLIRT` | `1` disables IDA's built-in FLIRT signature autoload at plugin init. |
 | `TREXIDA_OP` | Not read by the plugin: the test driver `tests/e2e/drive.py` reads it as a comma-separated list of `run()` arguments to execute in one session (e.g. `2` = reconstruct everything and apply the inferred types). |
 
 ### Scope and the call-tree walk
@@ -249,6 +259,37 @@ into the function's own body is a loop or a switch and is correctly ignored.
 * `<database>.trex.vars.tsv` — one row per variable:
   `func_ea`, `func`, `variable`, `kind` (`arg`/`result`/`local`/`stack`), `width`,
   `ida_base_type` (IDA's own type) and `inferred_type` (the name the C-like output uses, or `-`).
+* `<database>.trex.stl.tsv` — STL recognition report: one row per (function, method) candidate plus
+  one `fused` row per function (`func_ea`, `func`, `method`, `confidence`, `container`, `member`,
+  `element`, `name`, `evidence`, `applied`).
+* `<database>.trex.stl.rename.tsv` — rename journal: one row per rename decision (`func_ea`,
+  `func`, `name`, `source_method`, `confidence`, `status`).
+* `<database>.trex.stlref.tsv` — reference database export (`TREXIDA_STL_ID_MODE=export-db`).
+
+### STL library recognition
+
+The plugin can identify MSVC x64 C++ standard-library functions without symbols from nine
+independent recognizers — `flirt`, `bytesig`, `string`, `hexrays`, `layout`, `callgraph`,
+`similarity`, `symbol`, `rtti` — which share one feature vector and reference database. The
+fusion engine resolves conflicts by priority (`flirt > bytesig > symbol > rtti > string > hexrays >
+layout > callgraph > similarity`) and produces one `fused` row per function.
+
+* **Recognize STL library functions** (`8`) uses the configured methods, writes
+  `<database>.trex.stl.tsv` (per-method rows plus the fused row; `applied=1` only on named fused
+  rows) and renames from the fused row only.
+* **Match & rename STL functions (all methods)** (`9`) enables every recognizer and renames
+  functions the fused row names, or — when the fused row left the function unnamed — functions
+  where the per-method rows agree on a single name. Disagreeing methods are logged and skipped.
+  Nothing is renamed over a non-auto name.
+* **STL pipeline: match, rename & reconstruct types** (`10`) runs action `9`, clears the cached
+  Hex-Rays functions, then reconstructs and applies types for every function.
+
+Both rename actions write `<database>.trex.stl.rename.tsv` (one row per rename decision:
+`func_ea`, `func`, `name`, `source_method`, `confidence`, `status`) and report
+`rename journal: fused=… methods=… conflicts=… skipped=… failed=…`. Renamed callees reach type
+recovery through the normal lift path: the callee name read with `get_func_name` is parsed by
+`recognise_stl_callee`, becomes an `StlHint`, feeds the stack-aggregate analysis and the
+standard-library layout prior, and surfaces in the applied local types.
 
 ### Inter-procedural propagation
 
