@@ -8,6 +8,7 @@
 #include <ua.hpp>
 #include <xref.hpp>
 #include <ida_sdk_macros.hpp>
+#include <ida_sdk_compat.hpp>
 
 #include "ida_stl_features.hpp"
 
@@ -45,7 +46,7 @@ int apply_stl_names(const std::vector<trex::interproc::StlIdRow> &rows,
     qstring cmt;
     cmt.sprnt("trex: %s::%s via %s (conf %.2f)", row.container.c_str(),
               row.member.c_str(), row.method.c_str(), row.confidence);
-    set_func_cmt_ea((ea_t)row.ea, cmt.c_str(), true);
+    set_func_cmt_at((ea_t)row.ea, cmt.c_str(), true);
   }
 
   // Names sourced from a per-method row carry that method's comment instead.
@@ -58,7 +59,7 @@ int apply_stl_names(const std::vector<trex::interproc::StlIdRow> &rows,
     cmt.sprnt("trex: %s::%s via %s (conf %.2f)", decision.container.c_str(),
               decision.member.c_str(), decision.source_method.c_str(),
               decision.confidence);
-    set_func_cmt_ea((ea_t)decision.ea, cmt.c_str(), true);
+    set_func_cmt_at((ea_t)decision.ea, cmt.c_str(), true);
   }
 
   int applied = 0;

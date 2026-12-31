@@ -8,6 +8,7 @@
 #include <ua.hpp>
 #include <xref.hpp>
 #include <ida_sdk_macros.hpp>
+#include <ida_sdk_compat.hpp>
 
 #include "ida_stl_features_internal.hpp"
 #include "analysis/stl_id_util.hpp"
@@ -84,10 +85,10 @@ void collect_rtti_facts(trex::interproc::StlDbFacts &facts) {
   std::vector<uint8_t> buf;
   const size_t kChunk = 1u << 20;
   for (int i = 0; i < qty; ++i) {
-    segment_info_t si;
-    if (!get_segment_info_by_num(&si, i, 0)) continue;
-    if ((si.get_perm() & SEGPERM_EXEC) != 0) continue;
-    if (si.get_type() == SEG_XTRN) continue;
+    SegFacts si;
+    if (!seg_facts_by_num(i, si)) continue;
+    if ((si.perm & SEGPERM_EXEC) != 0) continue;
+    if (si.type == SEG_XTRN) continue;
     const ea_t start = si.start_ea;
     const ea_t end = si.end_ea;
     if (end <= start) continue;

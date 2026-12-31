@@ -8,6 +8,7 @@
 #include <ua.hpp>
 #include <xref.hpp>
 #include <ida_sdk_macros.hpp>
+#include <ida_sdk_compat.hpp>
 
 #include "ida_stl_features_internal.hpp"
 
@@ -46,10 +47,6 @@ std::string lower_copy(std::string s) {
   return s;
 }
 
-bool segment_info_at(ea_t ea, segment_info_t &out) {
-  return get_segment_info(&out, ea, 0);
-}
-
 struct SegmentRanges {
   std::vector<std::pair<ea_t, ea_t>> ranges;
 
@@ -57,8 +54,8 @@ struct SegmentRanges {
     ranges.clear();
     const int qty = get_segm_qty();
     for (int i = 0; i < qty; ++i) {
-      segment_info_t si;
-      if (get_segment_info_by_num(&si, i, 0) && si.end_ea > si.start_ea)
+      SegFacts si;
+      if (seg_facts_by_num(i, si) && si.end_ea > si.start_ea)
         ranges.emplace_back(si.start_ea, si.end_ea);
     }
   }
@@ -162,9 +159,9 @@ StlFeatureResult collect_stl_features(const std::vector<func_t *> &functions,
     }
     f.is_libfunc = (pfn->flags & FUNC_LIB) != 0;
     {
-      segment_info_t si;
+      SegFacts si;
       f.is_import =
-          segment_info_at(pfn->start_ea, si) && si.get_type() == SEG_XTRN;
+          seg_facts_at(pfn->start_ea, si) && si.type == SEG_XTRN;
     }
     const auto flirt_it = flirt_names.find(pfn->start_ea);
     if (flirt_it != flirt_names.end()) {
