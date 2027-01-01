@@ -17,7 +17,7 @@
 #include <trex/starts_at_analysis.hpp>
 #include <trex/structural.hpp>
 
-#include "harness.hpp"
+#include <gtest/gtest.h>
 
 namespace {
 
@@ -85,7 +85,7 @@ void add_partial_layouts(trex::StructuralTypes &types,
 
 } // namespace
 
-TEST(global_closure_merges_partial_layouts)
+TEST(GlobalClosure, global_closure_merges_partial_layouts)
 {
   std::shared_ptr<trex::Program> program = make_program();
   trex::StructuralTypes types = trex::infer_structural_types(program);
@@ -95,9 +95,9 @@ TEST(global_closure_merges_partial_layouts)
 
   std::optional<trex::Index> caller_idx = type_of(types, 0, caller_arg);
   std::optional<trex::Index> callee_idx = type_of(types, 1, callee_param);
-  CHECK(caller_idx.has_value());
-  CHECK(callee_idx.has_value());
-  CHECK(!types.are_equal_at_indexes(*caller_idx, *callee_idx));
+  ASSERT_TRUE(caller_idx.has_value());
+  ASSERT_TRUE(callee_idx.has_value());
+  ASSERT_TRUE(!types.are_equal_at_indexes(*caller_idx, *callee_idx));
   add_partial_layouts(types, *caller_idx, *callee_idx);
 
   trex::interproc::FunctionInterface callee;
@@ -115,20 +115,20 @@ TEST(global_closure_merges_partial_layouts)
   trex::interproc::run_global_closure(types, { callee }, { site }, colocated,
                                       /*pointer_size=*/8, /*aggregate_sites=*/false, stats);
 
-  CHECK_EQ(stats.ref_edges, (size_t)1);
-  CHECK(stats.merges >= 1);
+  ASSERT_EQ(stats.ref_edges, (size_t)1);
+  ASSERT_TRUE(stats.merges >= 1);
   std::optional<trex::Index> after_a = type_of(types, 0, caller_arg);
   std::optional<trex::Index> after_b = type_of(types, 1, callee_param);
-  CHECK(after_a.has_value());
-  CHECK(after_b.has_value());
-  CHECK(types.are_equal_at_indexes(*after_a, *after_b));
+  ASSERT_TRUE(after_a.has_value());
+  ASSERT_TRUE(after_b.has_value());
+  ASSERT_TRUE(types.are_equal_at_indexes(*after_a, *after_b));
   const trex::StructuralType *joined = types.get_type_from_index(*after_a);
-  CHECK(joined != nullptr);
-  CHECK(joined->colocated_struct_fields.contains(8));
-  CHECK(joined->colocated_struct_fields.contains(16));
+  ASSERT_TRUE(joined != nullptr);
+  ASSERT_TRUE(joined->colocated_struct_fields.contains(8));
+  ASSERT_TRUE(joined->colocated_struct_fields.contains(16));
 }
 
-TEST(global_closure_keeps_unlinked_layouts_separate)
+TEST(GlobalClosure, global_closure_keeps_unlinked_layouts_separate)
 {
   std::shared_ptr<trex::Program> program = make_program();
   trex::StructuralTypes types = trex::infer_structural_types(program);
@@ -138,8 +138,8 @@ TEST(global_closure_keeps_unlinked_layouts_separate)
 
   std::optional<trex::Index> caller_idx = type_of(types, 0, caller_arg);
   std::optional<trex::Index> callee_idx = type_of(types, 1, callee_param);
-  CHECK(caller_idx.has_value());
-  CHECK(callee_idx.has_value());
+  ASSERT_TRUE(caller_idx.has_value());
+  ASSERT_TRUE(callee_idx.has_value());
   add_partial_layouts(types, *caller_idx, *callee_idx);
 
   trex::CoLocated colocated;
@@ -147,11 +147,11 @@ TEST(global_closure_keeps_unlinked_layouts_separate)
   trex::interproc::run_global_closure(types, {}, {}, colocated,
                                       /*pointer_size=*/8, /*aggregate_sites=*/false, stats);
 
-  CHECK_EQ(stats.ref_edges, (size_t)0);
-  CHECK_EQ(stats.classes, (size_t)0);
+  ASSERT_EQ(stats.ref_edges, (size_t)0);
+  ASSERT_EQ(stats.classes, (size_t)0);
   std::optional<trex::Index> after_a = type_of(types, 0, caller_arg);
   std::optional<trex::Index> after_b = type_of(types, 1, callee_param);
-  CHECK(after_a.has_value());
-  CHECK(after_b.has_value());
-  CHECK(!types.are_equal_at_indexes(*after_a, *after_b));
+  ASSERT_TRUE(after_a.has_value());
+  ASSERT_TRUE(after_b.has_value());
+  ASSERT_TRUE(!types.are_equal_at_indexes(*after_a, *after_b));
 }

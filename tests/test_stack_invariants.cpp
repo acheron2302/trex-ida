@@ -6,7 +6,7 @@
 // failure is therefore reproducible - runs the pass, and checks those invariants. A deterministic
 // repeat run catches output that depends on iteration order or uninitialised memory.
 
-#include "harness.hpp"
+#include <gtest/gtest.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -132,55 +132,57 @@ void check_tiling(const StackAggregate &a)
   uint64_t expected = 0;
   for (const StackField &f : a.fields)
   {
-    CHECK(f.size > 0);
-    CHECK_EQ(static_cast<uint64_t>(f.offset), expected);
+    EXPECT_TRUE(f.size > 0);
+    EXPECT_EQ(static_cast<uint64_t>(f.offset), expected);
     expected += f.size;
   }
-  CHECK_EQ(expected, static_cast<uint64_t>(span));
+  EXPECT_EQ(expected, static_cast<uint64_t>(span));
 }
 
-void check_invariants(const StackFrame &frame, const std::vector<StackAggregate> &aggs)
+void check_invariants(const std::vector<StackFrame> &frames, const std::vector<StackAggregate> &aggs)
 {
-  int64_t lo = 0;
-  for (const FrameLvar &v : frame.lvars)
-    if (!v.is_arg)
-      lo = std::min(lo, v.stkoff);
-
   for (const StackAggregate &a : aggs)
   {
-    CHECK(a.size > 0);
-    CHECK(!a.fields.empty());
-    CHECK(a.evidence != 0u);
-    CHECK(a.confidence >= 0.0 && a.confidence <= 1.0);
-    CHECK(a.base_offset >= lo);
+    ASSERT_LT(a.func_index, frames.size());
+    const StackFrame &frame = frames[a.func_index];
+    int64_t lo = 0;
+    for (const FrameLvar &v : frame.lvars)
+      if (!v.is_arg)
+        lo = std::min(lo, v.stkoff);
+
+    EXPECT_TRUE(a.size > 0);
+    EXPECT_TRUE(!a.fields.empty());
+    EXPECT_TRUE(a.evidence != 0u);
+    EXPECT_TRUE(a.confidence >= 0.0 && a.confidence <= 1.0);
+    EXPECT_TRUE(a.base_offset >= lo);
     check_tiling(a);
 
     if (a.hypothesis == StackHypothesis::Array || a.hypothesis == StackHypothesis::ArrayOfStruct)
     {
-      CHECK(a.elem_size > 0u);
+      EXPECT_TRUE(a.elem_size > 0u);
       if (a.elem_count > 0)
-        CHECK(static_cast<uint64_t>(a.elem_size) * a.elem_count >= a.size);
+        EXPECT_TRUE(static_cast<uint64_t>(a.elem_size) * a.elem_count >= a.size);
     }
 
     if (a.from_stl_prior)
     {
-      CHECK(!a.stl_container.empty());
+      EXPECT_TRUE(!a.stl_container.empty());
       const StlLayout *layout = stl_layout(a.stl_container);
-      CHECK(layout != nullptr);
+      EXPECT_TRUE(layout != nullptr);
       if (layout != nullptr)
       {
-        CHECK_EQ(a.size, layout->size);
-        CHECK_EQ(a.fields.size(), layout->fields.size());
+        EXPECT_EQ(a.size, layout->size);
+        EXPECT_EQ(a.fields.size(), layout->fields.size());
         for (size_t i = 0; i < a.fields.size() && i < layout->fields.size(); ++i)
         {
-          CHECK_EQ(a.fields[i].offset, static_cast<int64_t>(layout->fields[i].offset));
-          CHECK_EQ(a.fields[i].size, layout->fields[i].size);
+          EXPECT_EQ(a.fields[i].offset, static_cast<int64_t>(layout->fields[i].offset));
+          EXPECT_EQ(a.fields[i].size, layout->fields[i].size);
         }
       }
     }
     else
     {
-      CHECK(a.stl_container.empty());
+      EXPECT_TRUE(a.stl_container.empty());
     }
   }
 
@@ -206,7 +208,7 @@ void check_invariants(const StackFrame &frame, const std::vector<StackAggregate>
                      y.evidence);
       }
       if (overlap)
-        CHECK(x.slot_reuse || y.slot_reuse);
+        EXPECT_TRUE(x.slot_reuse || y.slot_reuse);
     }
   }
 }
@@ -246,27 +248,27 @@ void run_random_suite(uint32_t seed, int count)
   StackAggregateStats stats;
   const std::vector<StackAggregate> first =
     build_stack_aggregates(frames, nullptr, options, stats, nullptr, nullptr);
-  check_invariants(frames[0], first);
+  check_invariants(frames, first);
 
   StackAggregateStats stats_again;
   const std::vector<StackAggregate> second =
     build_stack_aggregates(frames, nullptr, options, stats_again, nullptr, nullptr);
-  CHECK(same_layout(first, second));
+  EXPECT_TRUE(same_layout(first, second));
 }
 
 } // namespace
 
-TEST(stack_random_frames_keep_every_invariant)
+TEST(StackInvariants, stack_random_frames_keep_every_invariant)
 {
   run_random_suite(0x5eed0001u, 400);
 }
 
-TEST(stack_random_frames_keep_every_invariant_second_seed)
+TEST(StackInvariants, stack_random_frames_keep_every_invariant_second_seed)
 {
   run_random_suite(0x5eed0002u, 400);
 }
 
-TEST(stack_random_frames_with_lvar_merging)
+TEST(StackInvariants, stack_random_frames_with_lvar_merging)
 {
   Rng rng(0x5eed0003u);
   std::vector<StackFrame> frames;
@@ -277,12 +279,12 @@ TEST(stack_random_frames_with_lvar_merging)
   StackAggregateStats stats;
   const std::vector<StackAggregate> aggs =
     build_stack_aggregates(frames, nullptr, options, stats, nullptr, nullptr);
-  check_invariants(frames[0], aggs);
+  check_invariants(frames, aggs);
   // Merging is only allowed on evidence, or behind the explicit option.
-  CHECK(stats.evidence_free_merges > 0 || !aggs.empty());
+  ASSERT_TRUE(stats.evidence_free_merges > 0 || !aggs.empty());
 }
 
-TEST(stack_random_frames_with_zero_write_padding)
+TEST(StackInvariants, stack_random_frames_with_zero_write_padding)
 {
   Rng rng(0x5eed0004u);
   std::vector<StackFrame> frames;
@@ -293,16 +295,16 @@ TEST(stack_random_frames_with_zero_write_padding)
   StackAggregateStats stats;
   const std::vector<StackAggregate> aggs =
     build_stack_aggregates(frames, nullptr, options, stats, nullptr, nullptr);
-  check_invariants(frames[0], aggs);
+  check_invariants(frames, aggs);
 }
 
-TEST(stack_random_frames_with_a_vector_prior)
+TEST(StackInvariants, stack_random_frames_with_a_vector_prior)
 {
   // The prior must never produce a layout that is not exactly the library table, whatever the
   // frame happens to contain.
   Rng rng(0x5eed0005u);
   const StlLayout *layout = stl_layout("vector");
-  CHECK(layout != nullptr);
+  ASSERT_TRUE(layout != nullptr);
   std::vector<StackFrame> frames;
   for (int i = 0; i < 200; ++i)
   {
@@ -342,8 +344,8 @@ TEST(stack_random_frames_with_a_vector_prior)
   }
   const std::vector<StackAggregate> aggs =
     build_stack_aggregates(frames, nullptr, options, stats, nullptr, &hints);
-  check_invariants(frames[0], aggs);
+  check_invariants(frames, aggs);
   for (const StackAggregate &a : aggs)
     if (a.from_stl_prior)
-      CHECK_EQ(a.size, layout->size);
+      ASSERT_EQ(a.size, layout->size);
 }

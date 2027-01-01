@@ -4,7 +4,7 @@
 // structural types, and make them reachable from serialization through an external-variable
 // binding - otherwise a recovered stack struct would never reach the plan or the write-back.
 
-#include "harness.hpp"
+#include <gtest/gtest.h>
 
 #include <memory>
 #include <optional>
@@ -52,7 +52,7 @@ FrameAccess access(int64_t base, int64_t field, uint32_t size, FrameAccessKind k
 
 } // namespace
 
-TEST(stack_pipeline_binds_an_aggregate_to_an_external_variable)
+TEST(StackPipeline, stack_pipeline_binds_an_aggregate_to_an_external_variable)
 {
   std::shared_ptr<trex::Program> program = trex::lift_program_from_lifted_text(kLifted);
 
@@ -78,35 +78,35 @@ TEST(stack_pipeline_binds_an_aggregate_to_an_external_variable)
     program, std::nullopt, {}, {}, /*aggregate_sites=*/true, /*global_closure=*/false, stats,
     nullptr, &frames, &options);
 
-  CHECK_EQ(result.stack_aggregates.size(), (size_t)1);
+  ASSERT_EQ(result.stack_aggregates.size(), (size_t)1);
   const StackAggregate &agg = result.stack_aggregates[0];
-  CHECK_EQ(agg.base_offset, (int64_t)64);
-  CHECK_EQ(agg.size, (uint32_t)16);
-  CHECK(agg.type_index.has_value());
+  ASSERT_EQ(agg.base_offset, (int64_t)64);
+  ASSERT_EQ(agg.size, (uint32_t)16);
+  ASSERT_TRUE(agg.type_index.has_value());
 
   // The aggregate must be reachable through the lvar's external-variable key.
   const std::vector<StackBinding> bindings = stack_bindings(result.stack_aggregates, frames);
-  CHECK_EQ(bindings.size(), (size_t)1);
+  ASSERT_EQ(bindings.size(), (size_t)1);
   if (bindings.empty())
     return;
-  CHECK_EQ(bindings[0].extvar, std::string("n1@caller@140001000"));
+  ASSERT_EQ(bindings[0].extvar, std::string("n1@caller@140001000"));
 
-  CHECK(result.pipeline.types.has_value());
+  ASSERT_TRUE(result.pipeline.types.has_value());
   if (!result.pipeline.types.has_value())
     return;
   const std::optional<trex::Index> bound =
     result.pipeline.types->index_of_type_for(trex::ExternalVariable(bindings[0].extvar));
-  CHECK(bound.has_value());
+  ASSERT_TRUE(bound.has_value());
 }
 
-TEST(stack_pipeline_without_frames_is_unchanged)
+TEST(StackPipeline, stack_pipeline_without_frames_is_unchanged)
 {
   std::shared_ptr<trex::Program> program = trex::lift_program_from_lifted_text(kLifted);
   Stats stats;
   const InterprocResult result = run_trex_pipeline_interproc(
     program, std::nullopt, {}, {}, /*aggregate_sites=*/true, /*global_closure=*/false, stats);
 
-  CHECK(result.stack_aggregates.empty());
-  CHECK_EQ(result.stack_stats.frames, (size_t)0);
-  CHECK(result.pipeline.types.has_value());
+  ASSERT_TRUE(result.stack_aggregates.empty());
+  ASSERT_EQ(result.stack_stats.frames, (size_t)0);
+  ASSERT_TRUE(result.pipeline.types.has_value());
 }

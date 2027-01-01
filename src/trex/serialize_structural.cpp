@@ -759,6 +759,9 @@ parse_serialize_impl(const std::string &s, VarParseFn<Var> parse_var)
   return ret;
 }
 
+template std::optional<SerializableStructuralTypes<ExternalVariable>>
+parse_serialize_impl<ExternalVariable>(const std::string &, VarParseFn<ExternalVariable>);
+
 } // namespace detail
 
 // ===========================================================================
