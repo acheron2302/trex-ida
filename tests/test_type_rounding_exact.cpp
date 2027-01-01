@@ -10,7 +10,7 @@
 // beats the greedy where the greedy is not minimal, that it never leaks a pointer into a
 // non-pointer type, and that it falls back to the greedy on the inputs it cannot handle.
 
-#include "harness.hpp"
+#include <gtest/gtest.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -237,18 +237,18 @@ bool has_name(const std::vector<std::string> &names, const std::string &name)
 // The exact search must be able to round every primitive to itself.
 // ---------------------------------------------------------------------------
 
-TEST(exact_rounds_every_primitive_to_itself)
+TEST(TypeRoundingExact, exact_rounds_every_primitive_to_itself)
 {
   ConfigGuard guard;
   trex::config().type_rounding_algorithm =
       trex::TypeRoundingAlgorithm::ExactWeightedPrecision;
 
   auto [names, prims] = c_primitives();
-  CHECK_EQ(names.size(), size_t(25));
+  ASSERT_EQ(names.size(), size_t(25));
 
   for (size_t i = 0; i < names.size(); ++i) {
     std::vector<std::string> want = {names[i]};
-    CHECK_EQ(joined(rounded_names(prims, names, prims[i])), joined(want));
+    ASSERT_EQ(joined(rounded_names(prims, names, prims[i])), joined(want));
   }
 }
 
@@ -257,7 +257,7 @@ TEST(exact_rounds_every_primitive_to_itself)
 // keeps three primitives where two suffice.
 // ---------------------------------------------------------------------------
 
-TEST(exact_beats_greedy_on_a_constructed_instance)
+TEST(TypeRoundingExact, exact_beats_greedy_on_a_constructed_instance)
 {
   ConfigGuard guard;
 
@@ -284,17 +284,17 @@ TEST(exact_beats_greedy_on_a_constructed_instance)
   trex::config().type_rounding_algorithm = trex::TypeRoundingAlgorithm::ExactWeightedPrecision;
   std::vector<std::string> exact = rounded_names(prims, names, target);
 
-  CHECK_EQ(joined(greedy), "small_a,small_b,small_c");
-  CHECK_EQ(joined(exact), "big,small_c");
-  CHECK(exact.size() < greedy.size());
-  CHECK(covers(cover_caps(prims, names, exact), caps_of(target)));
+  ASSERT_EQ(joined(greedy), "small_a,small_b,small_c");
+  ASSERT_EQ(joined(exact), "big,small_c");
+  ASSERT_TRUE(exact.size() < greedy.size());
+  ASSERT_TRUE(covers(cover_caps(prims, names, exact), caps_of(target)));
 }
 
 // ---------------------------------------------------------------------------
 // Whatever the exact search returns must cover the target.
 // ---------------------------------------------------------------------------
 
-TEST(exact_cover_is_sound_on_real_primitives)
+TEST(TypeRoundingExact, exact_cover_is_sound_on_real_primitives)
 {
   ConfigGuard guard;
   trex::config().type_rounding_algorithm =
@@ -305,28 +305,28 @@ TEST(exact_cover_is_sound_on_real_primitives)
   // Every primitive rounds to itself, so it covers itself.
   for (size_t i = 0; i < names.size(); ++i) {
     std::vector<std::string> got = rounded_names(prims, names, prims[i]);
-    CHECK(covers(cover_caps(prims, names, got), caps_of(prims[i])));
+    ASSERT_TRUE(covers(cover_caps(prims, names, got), caps_of(prims[i])));
   }
 
   // A signed/unsigned pair needs both halves.
   const StructuralType *int_t = prim_by_name(prims, names, "Int");
   const StructuralType *uint_t = prim_by_name(prims, names, "Uint");
   const StructuralType *float_t = prim_by_name(prims, names, "Float");
-  CHECK(int_t != nullptr && uint_t != nullptr && float_t != nullptr);
+  ASSERT_TRUE(int_t != nullptr && uint_t != nullptr && float_t != nullptr);
 
   StructuralType int_uint = merged(*int_t, *uint_t);
   std::vector<std::string> got = rounded_names(prims, names, int_uint);
-  CHECK(covers(cover_caps(prims, names, got), caps_of(int_uint)));
+  ASSERT_TRUE(covers(cover_caps(prims, names, got), caps_of(int_uint)));
 
   StructuralType int_uint_float = merged(int_uint, *float_t);
   got = rounded_names(prims, names, int_uint_float);
-  CHECK(covers(cover_caps(prims, names, got), caps_of(int_uint_float)));
+  ASSERT_TRUE(covers(cover_caps(prims, names, got), caps_of(int_uint_float)));
 
   // A bare copy size.
   StructuralType copy8;
   copy8.copy_sizes.insert(8);
   got = rounded_names(prims, names, copy8);
-  CHECK(covers(cover_caps(prims, names, got), caps_of(copy8)));
+  ASSERT_TRUE(covers(cover_caps(prims, names, got), caps_of(copy8)));
 }
 
 // ---------------------------------------------------------------------------
@@ -334,7 +334,7 @@ TEST(exact_cover_is_sound_on_real_primitives)
 // is applied to the type, and `apply_to_structural_type` rejects that.
 // ---------------------------------------------------------------------------
 
-TEST(exact_does_not_emit_a_pointer_for_a_non_pointer_target)
+TEST(TypeRoundingExact, exact_does_not_emit_a_pointer_for_a_non_pointer_target)
 {
   ConfigGuard guard;
   trex::config().type_rounding_algorithm =
@@ -351,8 +351,8 @@ TEST(exact_does_not_emit_a_pointer_for_a_non_pointer_target)
   target.integer_ops.insert({IntegerOp::Eq, 8});
 
   std::vector<std::string> got = rounded_names(prims, names, target);
-  CHECK(!has_name(got, "VoidPtr"));
-  CHECK(!cover_caps(prims, names, got).pointer);
+  ASSERT_TRUE(!has_name(got, "VoidPtr"));
+  ASSERT_TRUE(!cover_caps(prims, names, got).pointer);
 
   // With uniform weights the exact cover prefers the pointer primitive, so this
   // exercises the fallback: the greedy never emits a pointer for a non-pointer
@@ -367,15 +367,15 @@ TEST(exact_does_not_emit_a_pointer_for_a_non_pointer_target)
   trex::config().type_rounding_weights = unit;
 
   got = rounded_names(prims, names, target);
-  CHECK(!has_name(got, "VoidPtr"));
-  CHECK(!cover_caps(prims, names, got).pointer);
+  ASSERT_TRUE(!has_name(got, "VoidPtr"));
+  ASSERT_TRUE(!cover_caps(prims, names, got).pointer);
 }
 
 // ---------------------------------------------------------------------------
 // Sizes no primitive supports become padding, not a failed rounding.
 // ---------------------------------------------------------------------------
 
-TEST(exact_uses_padding_for_an_unsupported_copy_size)
+TEST(TypeRoundingExact, exact_uses_padding_for_an_unsupported_copy_size)
 {
   ConfigGuard guard;
   trex::config().type_rounding_algorithm =
@@ -387,7 +387,7 @@ TEST(exact_uses_padding_for_an_unsupported_copy_size)
   target.copy_sizes.insert(3);
 
   std::vector<std::string> want = {"padding[3]"};
-  CHECK_EQ(joined(rounded_names(prims, names, target)), joined(want));
+  ASSERT_EQ(joined(rounded_names(prims, names, target)), joined(want));
 }
 
 // ---------------------------------------------------------------------------
@@ -396,7 +396,7 @@ TEST(exact_uses_padding_for_an_unsupported_copy_size)
 // the greedy produces.
 // ---------------------------------------------------------------------------
 
-TEST(exact_falls_back_for_an_unsupported_capability)
+TEST(TypeRoundingExact, exact_falls_back_for_an_unsupported_capability)
 {
   ConfigGuard guard;
 
@@ -411,7 +411,7 @@ TEST(exact_falls_back_for_an_unsupported_capability)
   trex::config().type_rounding_algorithm = trex::TypeRoundingAlgorithm::ExactWeightedPrecision;
   std::string exact = rounding_outcome(prims, names, target);
 
-  CHECK_EQ(exact, greedy);
+  ASSERT_EQ(exact, greedy);
 }
 
 // ---------------------------------------------------------------------------
@@ -419,7 +419,7 @@ TEST(exact_falls_back_for_an_unsupported_capability)
 // primitives every time.
 // ---------------------------------------------------------------------------
 
-TEST(exact_is_deterministic)
+TEST(TypeRoundingExact, exact_is_deterministic)
 {
   ConfigGuard guard;
   trex::config().type_rounding_algorithm =
@@ -428,13 +428,13 @@ TEST(exact_is_deterministic)
   auto [names, prims] = c_primitives();
   const StructuralType *int_t = prim_by_name(prims, names, "Int");
   const StructuralType *float_t = prim_by_name(prims, names, "Float");
-  CHECK(int_t != nullptr && float_t != nullptr);
+  ASSERT_TRUE(int_t != nullptr && float_t != nullptr);
   StructuralType target = merged(*int_t, *float_t);
 
   std::vector<std::string> first = rounded_names(prims, names, target);
   std::vector<std::string> second = rounded_names(prims, names, target);
-  CHECK_EQ(joined(first), joined(second));
-  CHECK(!first.empty());
+  ASSERT_EQ(joined(first), joined(second));
+  ASSERT_TRUE(!first.empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -442,7 +442,7 @@ TEST(exact_is_deterministic)
 // rounded to `Undefined1` and then rewritten to `Char`.
 // ---------------------------------------------------------------------------
 
-TEST(exact_pipeline_rewrites_undefined_to_char)
+TEST(TypeRoundingExact, exact_pipeline_rewrites_undefined_to_char)
 {
   ConfigGuard guard;
   trex::config().type_rounding_algorithm =
@@ -457,8 +457,8 @@ TEST(exact_pipeline_rewrites_undefined_to_char)
 
   auto [names, prims] = c_primitives();
   const StructuralType *char_t = prim_by_name(prims, names, "Char");
-  CHECK(char_t != nullptr);
-  CHECK(stypes.get(idx) == *char_t);
+  ASSERT_TRUE(char_t != nullptr);
+  ASSERT_TRUE(stypes.get(idx) == *char_t);
 }
 
 // ---------------------------------------------------------------------------
@@ -494,21 +494,21 @@ struct FlattenedAggregate
 // happens to satisfy would otherwise be flattened to a scalar and lose every field with it.
 // ---------------------------------------------------------------------------
 
-TEST(undefined_rewrite_keeps_a_flattened_aggregates_fields)
+TEST(TypeRoundingExact, undefined_rewrite_keeps_a_flattened_aggregates_fields)
 {
   FlattenedAggregate c;
   trex::round_up_to_c_types(c.stypes);
-  CHECK(c.stypes.get(c.agg).colocated_struct_fields.size() == 1);
+  ASSERT_TRUE(c.stypes.get(c.agg).colocated_struct_fields.size() == 1);
 }
 
-TEST(undefined_rewrite_off_keeps_a_flattened_aggregates_fields)
+TEST(TypeRoundingExact, undefined_rewrite_off_keeps_a_flattened_aggregates_fields)
 {
   ConfigGuard guard;
   trex::config().round_up_undefined_n_to_integer = false;
 
   FlattenedAggregate c;
   trex::round_up_to_c_types(c.stypes);
-  CHECK(c.stypes.get(c.agg).colocated_struct_fields.size() == 1);
+  ASSERT_TRUE(c.stypes.get(c.agg).colocated_struct_fields.size() == 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -517,7 +517,7 @@ TEST(undefined_rewrite_off_keeps_a_flattened_aggregates_fields)
 // rounding, or `alt_1` points at a struct with its members stripped.
 // ---------------------------------------------------------------------------
 
-TEST(pointer_with_a_narrow_copy_keeps_its_pointee)
+TEST(TypeRoundingExact, pointer_with_a_narrow_copy_keeps_its_pointee)
 {
   Container<StructuralType> stypes;
   StructuralType pointee;
@@ -538,11 +538,11 @@ TEST(pointer_with_a_narrow_copy_keeps_its_pointee)
   // The union is what the printer will emit, so it must really be two primitives.
   const std::string rounded =
       rounding_outcome(c_primitives().second, c_primitives().first, stypes.get(ptr_idx));
-  CHECK(rounded.find("VoidPtr") != std::string::npos);
-  CHECK(rounded.find(',') != std::string::npos);
+  ASSERT_TRUE(rounded.find("VoidPtr") != std::string::npos);
+  ASSERT_TRUE(rounded.find(',') != std::string::npos);
 
   trex::round_up_to_c_types(stypes);
 
-  CHECK(stypes.get(ptr_idx).pointer_to.has_value());
-  CHECK(stypes.get(pointee_idx).colocated_struct_fields.size() == 1);
+  ASSERT_TRUE(stypes.get(ptr_idx).pointer_to.has_value());
+  ASSERT_TRUE(stypes.get(pointee_idx).colocated_struct_fields.size() == 1);
 }

@@ -17,7 +17,7 @@
 #include <trex/starts_at_analysis.hpp>
 #include <trex/structural.hpp>
 
-#include "harness.hpp"
+#include <gtest/gtest.h>
 
 namespace {
 
@@ -78,7 +78,7 @@ std::optional<trex::Index> type_of(const trex::StructuralTypes &types, size_t fu
 
 // Two functions, one call site: the caller's argument and the callee's parameter must end up with
 // one type, and they must not have one before the propagation (otherwise the test proves nothing).
-TEST(interproc_links_caller_and_callee)
+TEST(Interproc, interproc_links_caller_and_callee)
 {
   std::shared_ptr<trex::Program> program = make_program();
   trex::StructuralTypes types = trex::infer_structural_types(program);
@@ -88,9 +88,9 @@ TEST(interproc_links_caller_and_callee)
 
   std::optional<trex::Index> before_a = type_of(types, 0, caller_arg);
   std::optional<trex::Index> before_b = type_of(types, 1, callee_param);
-  CHECK(before_a.has_value());
-  CHECK(before_b.has_value());
-  CHECK(!types.are_equal_at_indexes(*before_a, *before_b));
+  ASSERT_TRUE(before_a.has_value());
+  ASSERT_TRUE(before_b.has_value());
+  ASSERT_TRUE(!types.are_equal_at_indexes(*before_a, *before_b));
 
   std::vector<trex::interproc::FunctionInterface> interfaces;
   trex::interproc::FunctionInterface callee;
@@ -110,19 +110,19 @@ TEST(interproc_links_caller_and_callee)
   trex::interproc::Stats stats;
   trex::interproc::propagate(merged, interfaces, sites, /*aggregate_sites=*/false,
                              /*layout_aware=*/false, stats);
-  CHECK_EQ(stats.sites, (size_t)1);
-  CHECK_EQ(stats.param_binds, (size_t)1);
+  ASSERT_EQ(stats.sites, (size_t)1);
+  ASSERT_EQ(stats.param_binds, (size_t)1);
 
   std::optional<trex::Index> after_a = type_of(merged, 0, caller_arg);
   std::optional<trex::Index> after_b = type_of(merged, 1, callee_param);
-  CHECK(after_a.has_value());
-  CHECK(after_b.has_value());
-  CHECK(merged.are_equal_at_indexes(*after_a, *after_b));
+  ASSERT_TRUE(after_a.has_value());
+  ASSERT_TRUE(after_b.has_value());
+  ASSERT_TRUE(merged.are_equal_at_indexes(*after_a, *after_b));
 }
 
 // An empty site list must take exactly the plain pipeline's path: the driver repeats the phase
 // order of `run_trex_pipeline`, so this is the guard against the two drifting apart.
-TEST(interproc_pipeline_matches_plain_pipeline)
+TEST(Interproc, interproc_pipeline_matches_plain_pipeline)
 {
   std::shared_ptr<trex::Program> program = make_program();
   std::optional<trex::ILVariableMap> vars = std::nullopt;
@@ -133,27 +133,27 @@ TEST(interproc_pipeline_matches_plain_pipeline)
     = trex::interproc::run_trex_pipeline_interproc(
         program, vars, {}, {}, false, /*global_closure=*/false, stats);
 
-  CHECK(with_pass.propagated);
-  CHECK_EQ(plain.structural_text, with_pass.pipeline.structural_text);
-  CHECK_EQ(plain.c_like_text, with_pass.pipeline.c_like_text);
-  CHECK_EQ(plain.colocation_analysis_ran, with_pass.pipeline.colocation_analysis_ran);
+  ASSERT_TRUE(with_pass.propagated);
+  ASSERT_EQ(plain.structural_text, with_pass.pipeline.structural_text);
+  ASSERT_EQ(plain.c_like_text, with_pass.pipeline.c_like_text);
+  ASSERT_EQ(plain.colocation_analysis_ran, with_pass.pipeline.colocation_analysis_ran);
 
   // The caller's stats and the result's copy must agree: the plugin prints the rebase
   // counters from the caller's copy, so a divergence would hide the final pass' numbers.
-  CHECK_EQ(stats.sites, with_pass.stats.sites);
-  CHECK_EQ(stats.param_binds, with_pass.stats.param_binds);
-  CHECK_EQ(stats.result_binds, with_pass.stats.result_binds);
-  CHECK_EQ(stats.site_groups, with_pass.stats.site_groups);
-  CHECK_EQ(stats.unresolved, with_pass.stats.unresolved);
-  CHECK_EQ(stats.missing_values, with_pass.stats.missing_values);
-  CHECK_EQ(stats.rebase_attempts, with_pass.stats.rebase_attempts);
-  CHECK_EQ(stats.rebase_binds, with_pass.stats.rebase_binds);
+  ASSERT_EQ(stats.sites, with_pass.stats.sites);
+  ASSERT_EQ(stats.param_binds, with_pass.stats.param_binds);
+  ASSERT_EQ(stats.result_binds, with_pass.stats.result_binds);
+  ASSERT_EQ(stats.site_groups, with_pass.stats.site_groups);
+  ASSERT_EQ(stats.unresolved, with_pass.stats.unresolved);
+  ASSERT_EQ(stats.missing_values, with_pass.stats.missing_values);
+  ASSERT_EQ(stats.rebase_attempts, with_pass.stats.rebase_attempts);
+  ASSERT_EQ(stats.rebase_binds, with_pass.stats.rebase_binds);
 }
 
 // Two call sites of the same callee: the values handed to it at the same argument index share one
 // type when sites are aggregated (the paper's "multiple paths through a single void* produce
 // precise unions"), and stay apart when the aggregation is off.
-TEST(interproc_aggregates_sites)
+TEST(Interproc, interproc_aggregates_sites)
 {
   std::shared_ptr<trex::Program> program = make_program();
   trex::StructuralTypes types = trex::infer_structural_types(program);
@@ -163,8 +163,8 @@ TEST(interproc_aggregates_sites)
 
   std::optional<trex::Index> idx_first = type_of(types, 0, first);
   std::optional<trex::Index> idx_second = type_of(types, 0, second);
-  CHECK(idx_first.has_value());
-  CHECK(idx_second.has_value());
+  ASSERT_TRUE(idx_first.has_value());
+  ASSERT_TRUE(idx_second.has_value());
 
   std::vector<trex::interproc::CallSite> sites;
   for ( const Variable &arg : { first, second } )
@@ -181,12 +181,12 @@ TEST(interproc_aggregates_sites)
     trex::interproc::Stats stats;
     trex::interproc::propagate(merged, {}, sites, /*aggregate_sites=*/true,
                                /*layout_aware=*/false, stats);
-    CHECK_EQ(stats.site_groups, (size_t)1);
+    ASSERT_EQ(stats.site_groups, (size_t)1);
     std::optional<trex::Index> a = type_of(merged, 0, first);
     std::optional<trex::Index> b = type_of(merged, 0, second);
-    CHECK(a.has_value());
-    CHECK(b.has_value());
-    CHECK(merged.are_equal_at_indexes(*a, *b));
+    ASSERT_TRUE(a.has_value());
+    ASSERT_TRUE(b.has_value());
+    ASSERT_TRUE(merged.are_equal_at_indexes(*a, *b));
   }
 
   {
@@ -194,18 +194,18 @@ TEST(interproc_aggregates_sites)
     trex::interproc::Stats stats;
     trex::interproc::propagate(merged, {}, sites, /*aggregate_sites=*/false,
                                /*layout_aware=*/false, stats);
-    CHECK_EQ(stats.site_groups, (size_t)0);
+    ASSERT_EQ(stats.site_groups, (size_t)0);
     std::optional<trex::Index> a = type_of(merged, 0, first);
     std::optional<trex::Index> b = type_of(merged, 0, second);
-    CHECK(a.has_value());
-    CHECK(b.has_value());
-    CHECK(!merged.are_equal_at_indexes(*a, *b));
+    ASSERT_TRUE(a.has_value());
+    ASSERT_TRUE(b.has_value());
+    ASSERT_TRUE(!merged.are_equal_at_indexes(*a, *b));
   }
 }
 
 // Layout-aware propagation must preserve both sides' partial field layouts instead of letting the
 // structural join drop one set of offsets.
-TEST(interproc_merges_partial_layouts)
+TEST(Interproc, interproc_merges_partial_layouts)
 {
   std::shared_ptr<trex::Program> program = make_program();
   trex::StructuralTypes types = trex::infer_structural_types(program);
@@ -215,9 +215,9 @@ TEST(interproc_merges_partial_layouts)
 
   std::optional<trex::Index> caller_idx = type_of(types, 0, caller_arg);
   std::optional<trex::Index> callee_idx = type_of(types, 1, callee_param);
-  CHECK(caller_idx.has_value());
-  CHECK(callee_idx.has_value());
-  CHECK(!types.are_equal_at_indexes(*caller_idx, *callee_idx));
+  ASSERT_TRUE(caller_idx.has_value());
+  ASSERT_TRUE(callee_idx.has_value());
+  ASSERT_TRUE(!types.are_equal_at_indexes(*caller_idx, *callee_idx));
 
   trex::Index field_a = types.types.insert(trex::StructuralType{});
   trex::Index field_b = types.types.insert(trex::StructuralType{});
@@ -244,20 +244,20 @@ TEST(interproc_merges_partial_layouts)
 
   std::optional<trex::Index> after_a = type_of(types, 0, caller_arg);
   std::optional<trex::Index> after_b = type_of(types, 1, callee_param);
-  CHECK(after_a.has_value());
-  CHECK(after_b.has_value());
-  CHECK(types.are_equal_at_indexes(*after_a, *after_b));
+  ASSERT_TRUE(after_a.has_value());
+  ASSERT_TRUE(after_b.has_value());
+  ASSERT_TRUE(types.are_equal_at_indexes(*after_a, *after_b));
   const trex::StructuralType *joined = types.get_type_from_index(*after_a);
-  CHECK(joined != nullptr);
-  CHECK(joined->colocated_struct_fields.contains(8));
-  CHECK(joined->colocated_struct_fields.contains(16));
+  ASSERT_TRUE(joined != nullptr);
+  ASSERT_TRUE(joined->colocated_struct_fields.contains(8));
+  ASSERT_TRUE(joined->colocated_struct_fields.contains(16));
 }
 
 // `p + 32` passed to a callee must become a field of `p`'s aggregate, not just a type on the
 // temporary pointer. The callee's parameter points at a struct with a field at offset 8; the
 // caller's base points at a struct with no fields. After propagation the base pointee must have
 // offset 32 whose field in turn has offset 8.
-TEST(interproc_rebases_field_arguments)
+TEST(Interproc, interproc_rebases_field_arguments)
 {
   static const char *kRebaseLifted =
 "PROGRAM\n\
@@ -319,11 +319,11 @@ PCODE_LISTING\n\
     if ( field != nullptr && field->colocated_struct_fields.contains(8) )
       found_rebased = true;
   }
-  CHECK(found_rebased);
+  ASSERT_TRUE(found_rebased);
 }
 
 // An unresolved indirect call must not bind anything and must be counted.
-TEST(interproc_skips_unresolved_indirect_calls)
+TEST(Interproc, interproc_skips_unresolved_indirect_calls)
 {
   std::shared_ptr<trex::Program> program = make_program();
   trex::StructuralTypes types = trex::infer_structural_types(program);
@@ -338,9 +338,9 @@ TEST(interproc_skips_unresolved_indirect_calls)
   trex::StructuralTypes merged = types.deep_clone();
   trex::interproc::Stats stats;
   trex::interproc::propagate(merged, {}, { site }, true, /*layout_aware=*/false, stats);
-  CHECK_EQ(stats.sites, (size_t)0);
-  CHECK_EQ(stats.unresolved, (size_t)1);
-  CHECK_EQ(stats.param_binds, (size_t)0);
-  CHECK_EQ(stats.result_binds, (size_t)0);
-  CHECK_EQ(stats.site_groups, (size_t)0);
+  ASSERT_EQ(stats.sites, (size_t)0);
+  ASSERT_EQ(stats.unresolved, (size_t)1);
+  ASSERT_EQ(stats.param_binds, (size_t)0);
+  ASSERT_EQ(stats.result_binds, (size_t)0);
+  ASSERT_EQ(stats.site_groups, (size_t)0);
 }

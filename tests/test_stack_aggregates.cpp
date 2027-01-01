@@ -5,7 +5,7 @@
 // and the greedy split rule disagree: a bulk initialisation must not turn its tail into a field,
 // and two adjacent fields must not collapse into one member.
 
-#include "harness.hpp"
+#include <gtest/gtest.h>
 
 #include <cstdint>
 #include <map>
@@ -147,61 +147,61 @@ std::vector<std::tuple<int64_t, uint32_t, bool>> squishy_layout(
 
 } // namespace
 
-TEST(stack_struct_with_padding)
+TEST(StackAggregates, stack_struct_with_padding)
 {
   const Built b = build({ frame_of({ access(64, 0, 4), access(64, 8, 8, FrameAccessKind::DirectRead) }) });
-  CHECK_EQ(b.aggs.size(), (size_t)1);
+  ASSERT_EQ(b.aggs.size(), (size_t)1);
   const StackAggregate &a = b.aggs[0];
-  CHECK_EQ(a.base_offset, (int64_t)64);
-  CHECK_EQ(a.size, (uint32_t)16);
-  CHECK(a.hypothesis == StackHypothesis::Struct);
-  CHECK_EQ(a.fields.size(), (size_t)3);
-  CHECK(!a.fields[0].is_padding);
-  CHECK_EQ(a.fields[0].size, (uint32_t)4);
-  CHECK(a.fields[1].is_padding);
-  CHECK_EQ(a.fields[1].size, (uint32_t)4);
-  CHECK(!a.fields[2].is_padding);
-  CHECK_EQ(a.fields[2].offset, (int64_t)8);
-  CHECK_EQ(a.fields[2].size, (uint32_t)8);
+  ASSERT_EQ(a.base_offset, (int64_t)64);
+  ASSERT_EQ(a.size, (uint32_t)16);
+  ASSERT_TRUE(a.hypothesis == StackHypothesis::Struct);
+  ASSERT_EQ(a.fields.size(), (size_t)3);
+  ASSERT_TRUE(!a.fields[0].is_padding);
+  ASSERT_EQ(a.fields[0].size, (uint32_t)4);
+  ASSERT_TRUE(a.fields[1].is_padding);
+  ASSERT_EQ(a.fields[1].size, (uint32_t)4);
+  ASSERT_TRUE(!a.fields[2].is_padding);
+  ASSERT_EQ(a.fields[2].offset, (int64_t)8);
+  ASSERT_EQ(a.fields[2].size, (uint32_t)8);
 }
 
-TEST(stack_two_adjacent_fields_stay_separate)
+TEST(StackAggregates, stack_two_adjacent_fields_stay_separate)
 {
   // Merging the two 4-byte observations into one 8-byte member is never cheaper: both observations
   // would then have a size that differs from their member's.
   const Built b = build({ frame_of({ access(0, 0, 4), access(0, 4, 4) }) });
-  CHECK_EQ(b.aggs.size(), (size_t)1);
+  ASSERT_EQ(b.aggs.size(), (size_t)1);
   const StackAggregate &a = b.aggs[0];
-  CHECK_EQ(a.fields.size(), (size_t)2);
-  CHECK(!a.fields[0].is_padding);
-  CHECK(!a.fields[1].is_padding);
-  CHECK_EQ(a.fields[1].offset, (int64_t)4);
+  ASSERT_EQ(a.fields.size(), (size_t)2);
+  ASSERT_TRUE(!a.fields[0].is_padding);
+  ASSERT_TRUE(!a.fields[1].is_padding);
+  ASSERT_EQ(a.fields[1].offset, (int64_t)4);
 }
 
-TEST(stack_bulk_write_does_not_become_a_field)
+TEST(StackAggregates, stack_bulk_write_does_not_become_a_field)
 {
   // A 16-byte bulk fill plus two typed 4-byte stores. The greedy rule keeps the longer observation
   // and splits the remainder, and `to_c_like_type` emits every remainder as a *value* member - so
   // the tail of the fill survives as a field with an unconstrained type.
   const std::vector<std::pair<int64_t, uint32_t>> raw = { { 0, 16 }, { 0, 4 }, { 4, 4 } };
   const auto greedy = squishy_layout(raw);
-  CHECK_EQ(greedy.size(), (size_t)3);
-  CHECK(!std::get<2>(greedy[2])); // the greedy rule calls the 8-byte tail a value member
+  ASSERT_EQ(greedy.size(), (size_t)3);
+  ASSERT_TRUE(!std::get<2>(greedy[2])); // the greedy rule calls the 8-byte tail a value member
 
   const Built b = build({ frame_of({ access(0, 0, 16, FrameAccessKind::BulkWrite),
                                      access(0, 0, 4),
                                      access(0, 4, 4) }) });
-  CHECK_EQ(b.aggs.size(), (size_t)1);
+  ASSERT_EQ(b.aggs.size(), (size_t)1);
   const StackAggregate &a = b.aggs[0];
-  CHECK_EQ(a.fields.size(), (size_t)3);
-  CHECK(!a.fields[0].is_padding);
-  CHECK(!a.fields[1].is_padding);
-  CHECK(a.fields[2].is_padding); // honest padding instead of an invented field
-  CHECK_EQ(a.fields[2].size, (uint32_t)8);
-  CHECK(b.stats.suppressed_accesses >= 1);
+  ASSERT_EQ(a.fields.size(), (size_t)3);
+  ASSERT_TRUE(!a.fields[0].is_padding);
+  ASSERT_TRUE(!a.fields[1].is_padding);
+  ASSERT_TRUE(a.fields[2].is_padding); // honest padding instead of an invented field
+  ASSERT_EQ(a.fields[2].size, (uint32_t)8);
+  ASSERT_TRUE(b.stats.suppressed_accesses >= 1);
 }
 
-TEST(stack_array_of_structs_from_stride)
+TEST(StackAggregates, stack_array_of_structs_from_stride)
 {
   FrameAccess a0 = access(0, 0, 8);
   a0.stride = 16;
@@ -217,35 +217,35 @@ TEST(stack_array_of_structs_from_stride)
   a2.index_bound = 4;
 
   const Built b = build({ frame_of({ a0, a1, a2 }) });
-  CHECK_EQ(b.aggs.size(), (size_t)1);
+  ASSERT_EQ(b.aggs.size(), (size_t)1);
   const StackAggregate &a = b.aggs[0];
-  CHECK(a.hypothesis == StackHypothesis::ArrayOfStruct);
-  CHECK_EQ(a.elem_size, (uint32_t)16);
-  CHECK_EQ(a.elem_count, (uint32_t)4);
-  CHECK_EQ(a.size, (uint32_t)64);
-  CHECK_EQ(a.fields.size(), (size_t)3);
-  CHECK_EQ(a.fields[0].offset, (int64_t)0);
-  CHECK_EQ(a.fields[1].offset, (int64_t)8);
-  CHECK_EQ(a.fields[2].offset, (int64_t)12);
+  ASSERT_TRUE(a.hypothesis == StackHypothesis::ArrayOfStruct);
+  ASSERT_EQ(a.elem_size, (uint32_t)16);
+  ASSERT_EQ(a.elem_count, (uint32_t)4);
+  ASSERT_EQ(a.size, (uint32_t)64);
+  ASSERT_EQ(a.fields.size(), (size_t)3);
+  ASSERT_EQ(a.fields[0].offset, (int64_t)0);
+  ASSERT_EQ(a.fields[1].offset, (int64_t)8);
+  ASSERT_EQ(a.fields[2].offset, (int64_t)12);
   // A constant loop bound is a real cap, not a guess: the extent it implies is not speculative.
-  CHECK(!a.extent_speculative);
+  ASSERT_TRUE(!a.extent_speculative);
 }
 
-TEST(stack_array_without_a_loop_bound_is_a_lower_bound)
+TEST(StackAggregates, stack_array_without_a_loop_bound_is_a_lower_bound)
 {
   FrameAccess a0 = access(0, 0, 4);
   a0.stride = 8;
   a0.has_index = true;
   const Built b = build({ frame_of({ a0 }) });
-  CHECK_EQ(b.aggs.size(), (size_t)1);
+  ASSERT_EQ(b.aggs.size(), (size_t)1);
   const StackAggregate &a = b.aggs[0];
-  CHECK(a.hypothesis == StackHypothesis::Array);
-  CHECK_EQ(a.elem_size, (uint32_t)8);
-  CHECK_EQ(a.elem_count, (uint32_t)2); // one element beyond the base field, nothing more
-  CHECK(a.extent_speculative);
+  ASSERT_TRUE(a.hypothesis == StackHypothesis::Array);
+  ASSERT_EQ(a.elem_size, (uint32_t)8);
+  ASSERT_EQ(a.elem_count, (uint32_t)2); // one element beyond the base field, nothing more
+  ASSERT_TRUE(a.extent_speculative);
 }
 
-TEST(stack_array_size_covers_the_recovered_count)
+TEST(StackAggregates, stack_array_size_covers_the_recovered_count)
 {
   // The count may come from the decompiler's allocation, which is larger than what the accesses
   // prove; the emitted `T[N]` has to cover as many bytes as the count says.
@@ -259,14 +259,14 @@ TEST(stack_array_size_covers_the_recovered_count)
   v.width = 72;
   v.type = "_DWORD[18]";
   const Built b = build({ frame_of({ a0 }, { v }) });
-  CHECK_EQ(b.aggs.size(), (size_t)1);
+  ASSERT_EQ(b.aggs.size(), (size_t)1);
   const StackAggregate &a = b.aggs[0];
-  CHECK_EQ(a.elem_count, (uint32_t)18);
-  CHECK_EQ(a.size, (uint32_t)72);
-  CHECK(a.layout_approximate);
+  ASSERT_EQ(a.elem_count, (uint32_t)18);
+  ASSERT_EQ(a.size, (uint32_t)72);
+  ASSERT_TRUE(a.layout_approximate);
 }
 
-TEST(stack_array_needs_stride_evidence_by_default)
+TEST(StackAggregates, stack_array_needs_stride_evidence_by_default)
 {
   // Two field offsets and an lvar the decompiler typed as an array, but no recovered stride:
   // the struct hypothesis must win, because nothing proves the fields repeat.
@@ -277,19 +277,19 @@ TEST(stack_array_needs_stride_evidence_by_default)
   v.width = 32;
   v.type = "_DWORD[8]";
   const Built b = build({ frame_of({ access(64, 0, 4), access(64, 8, 4) }, { v }) });
-  CHECK_EQ(b.aggs.size(), (size_t)1);
-  CHECK(b.aggs[0].hypothesis == StackHypothesis::Struct);
+  ASSERT_EQ(b.aggs.size(), (size_t)1);
+  ASSERT_TRUE(b.aggs[0].hypothesis == StackHypothesis::Struct);
 }
 
-TEST(stack_adjacent_independent_locals_are_not_merged)
+TEST(StackAggregates, stack_adjacent_independent_locals_are_not_merged)
 {
   // TIE's result: direct accesses to adjacent locals are indistinguishable from field accesses.
   // With no evidence linking them, neither region even qualifies as an aggregate.
   const Built b = build({ frame_of({ access(64, 0, 8), access(80, 0, 8) }) });
-  CHECK_EQ(b.aggs.size(), (size_t)0);
+  ASSERT_EQ(b.aggs.size(), (size_t)0);
 }
 
-TEST(stack_bulk_copy_merges_the_regions_it_covers)
+TEST(StackAggregates, stack_bulk_copy_merges_the_regions_it_covers)
 {
   FrameCall call;
   call.callee = "memcpy";
@@ -298,20 +298,20 @@ TEST(stack_bulk_copy_merges_the_regions_it_covers)
   call.size = 16;
 
   const Built b = build({ frame_of({ access(64, 0, 4), access(72, 0, 4) }, {}, { call }) });
-  CHECK_EQ(b.aggs.size(), (size_t)1);
+  ASSERT_EQ(b.aggs.size(), (size_t)1);
   const StackAggregate &a = b.aggs[0];
-  CHECK_EQ(a.base_offset, (int64_t)64);
-  CHECK_EQ(a.size, (uint32_t)16);
-  CHECK((a.evidence & kEvBulk) != 0);
+  ASSERT_EQ(a.base_offset, (int64_t)64);
+  ASSERT_EQ(a.size, (uint32_t)16);
+  ASSERT_TRUE((a.evidence & kEvBulk) != 0);
   // The bulk copy is suppressed, so the two typed fields survive with padding around them.
   const StackField *f0 = field_at(a, 0);
   const StackField *f8 = field_at(a, 8);
-  CHECK(f0 != nullptr && !f0->is_padding);
-  CHECK(f8 != nullptr && !f8->is_padding);
-  CHECK_EQ(b.stats.evidence_free_merges, (size_t)0);
+  ASSERT_TRUE(f0 != nullptr && !f0->is_padding);
+  ASSERT_TRUE(f8 != nullptr && !f8->is_padding);
+  ASSERT_EQ(b.stats.evidence_free_merges, (size_t)0);
 }
 
-TEST(stack_bulk_copy_does_not_stretch_the_source_region)
+TEST(StackAggregates, stack_bulk_copy_does_not_stretch_the_source_region)
 {
   // `memcpy(dst, src, 24)` touches two regions. The observation belongs to the region it is in:
   // placing it at `dst_offset` in the *source* region would put it outside that region and stretch
@@ -326,16 +326,16 @@ TEST(stack_bulk_copy_does_not_stretch_the_source_region)
   const Built b = build({ frame_of({ access(32, 0, 4), access(32, 8, 8),
                                      access(56, 0, 4), access(56, 8, 8) },
                                    {}, { call }) });
-  CHECK_EQ(b.aggs.size(), (size_t)2);
+  ASSERT_EQ(b.aggs.size(), (size_t)2);
   for (const StackAggregate &a : b.aggs)
   {
-    CHECK_EQ(a.size, (uint32_t)24);
+    ASSERT_EQ(a.size, (uint32_t)24);
     for (const StackField &f : a.fields)
-      CHECK(f.offset + (int64_t)f.size <= 24);
+      ASSERT_TRUE(f.offset + (int64_t)f.size <= 24);
   }
 }
 
-TEST(stack_stl_prior_supplies_the_layout)
+TEST(StackAggregates, stack_stl_prior_supplies_the_layout)
 {
   // The object is only handed to a helper: no field of it is ever accessed in this function, so
   // nothing but the callee identity can say what it is. The decompiler's own lvar supplies the
@@ -365,20 +365,20 @@ TEST(stack_stl_prior_supplies_the_layout)
   const std::vector<StlHint> hints = { hint };
   b.aggs = build_stack_aggregates({ frame_of({ address_taken(64) }, { v }, { call }) }, nullptr,
                                   StackAggregateOptions{}, b.stats, nullptr, &hints);
-  CHECK_EQ(b.aggs.size(), (size_t)1);
+  ASSERT_EQ(b.aggs.size(), (size_t)1);
   const StackAggregate &a = b.aggs[0];
-  CHECK(a.from_stl_prior);
-  CHECK_EQ(a.stl_container, std::string("vector"));
-  CHECK_EQ(a.size, (uint32_t)24);
-  CHECK_EQ(a.fields.size(), (size_t)3);
-  CHECK_EQ(a.fields[0].offset, (int64_t)0);
-  CHECK_EQ(a.fields[1].offset, (int64_t)8);
-  CHECK_EQ(a.fields[2].offset, (int64_t)16);
-  CHECK(a.fields[0].prior_pointer);
-  CHECK_EQ(b.stats.stl_prior_aggregates, (size_t)1);
+  ASSERT_TRUE(a.from_stl_prior);
+  ASSERT_EQ(a.stl_container, std::string("vector"));
+  ASSERT_EQ(a.size, (uint32_t)24);
+  ASSERT_EQ(a.fields.size(), (size_t)3);
+  ASSERT_EQ(a.fields[0].offset, (int64_t)0);
+  ASSERT_EQ(a.fields[1].offset, (int64_t)8);
+  ASSERT_EQ(a.fields[2].offset, (int64_t)16);
+  ASSERT_TRUE(a.fields[0].prior_pointer);
+  ASSERT_EQ(b.stats.stl_prior_aggregates, (size_t)1);
 }
 
-TEST(stack_stl_prior_is_dropped_when_an_access_contradicts_it)
+TEST(StackAggregates, stack_stl_prior_is_dropped_when_an_access_contradicts_it)
 {
   // An 8-byte access at offset 20 runs past a 24-byte vector: the object cannot be one.
   FrameCall call;
@@ -396,11 +396,11 @@ TEST(stack_stl_prior_is_dropped_when_an_access_contradicts_it)
   b.aggs = build_stack_aggregates({ frame_of({ address_taken(64), access(64, 20, 8) }, {}, { call }) },
                                   nullptr, StackAggregateOptions{}, b.stats, nullptr, &hints);
   for (const StackAggregate &a : b.aggs)
-    CHECK(!a.from_stl_prior);
-  CHECK_EQ(b.stats.stl_prior_aggregates, (size_t)0);
+    ASSERT_TRUE(!a.from_stl_prior);
+  ASSERT_EQ(b.stats.stl_prior_aggregates, (size_t)0);
 }
 
-TEST(stack_stl_prior_is_dropped_when_the_region_is_larger)
+TEST(StackAggregates, stack_stl_prior_is_dropped_when_the_region_is_larger)
 {
   // The region is 32 bytes; a vector is 24.
   FrameCall call;
@@ -418,52 +418,52 @@ TEST(stack_stl_prior_is_dropped_when_the_region_is_larger)
   b.aggs = build_stack_aggregates({ frame_of({ address_taken(64), access(64, 28, 4) }, {}, { call }) },
                                   nullptr, StackAggregateOptions{}, b.stats, nullptr, &hints);
   for (const StackAggregate &a : b.aggs)
-    CHECK(!a.from_stl_prior);
+    ASSERT_TRUE(!a.from_stl_prior);
 }
 
-TEST(stack_address_taken_scalar_is_not_an_aggregate)
+TEST(StackAggregates, stack_address_taken_scalar_is_not_an_aggregate)
 {
   const Built b = build({ frame_of({ access(64, 0, 8), address_taken(64) }) });
-  CHECK_EQ(b.aggs.size(), (size_t)0);
+  ASSERT_EQ(b.aggs.size(), (size_t)0);
 }
 
-TEST(stack_pointer_field_records_its_pointee)
+TEST(StackAggregates, stack_pointer_field_records_its_pointee)
 {
   FrameAccess next = access(64, 8, 8);
   next.value_frame_offset = 32;
   const Built b = build({ frame_of({ access(64, 0, 4), next }) });
-  CHECK_EQ(b.aggs.size(), (size_t)1);
+  ASSERT_EQ(b.aggs.size(), (size_t)1);
   const StackField *f = field_at(b.aggs[0], 8);
-  CHECK(f != nullptr);
+  ASSERT_TRUE(f != nullptr);
   if (f != nullptr)
   {
-    CHECK_EQ(f->pointee_frame_offsets.size(), (size_t)1);
-    CHECK_EQ(f->pointee_frame_offsets[0], (int64_t)32);
+    ASSERT_EQ(f->pointee_frame_offsets.size(), (size_t)1);
+    ASSERT_EQ(f->pointee_frame_offsets[0], (int64_t)32);
   }
 }
 
-TEST(stack_accesses_outside_the_local_area_are_ignored)
+TEST(StackAggregates, stack_accesses_outside_the_local_area_are_ignored)
 {
   // An incoming stack argument is not a local: its region must never be built.
   StackFrame f = frame_of({ access(600, 0, 8), access(64, 0, 4), access(64, 4, 4) });
   f.inargoff = 512;
   const Built b = build({ f });
-  CHECK_EQ(b.aggs.size(), (size_t)1);
-  CHECK_EQ(b.aggs[0].base_offset, (int64_t)64);
+  ASSERT_EQ(b.aggs.size(), (size_t)1);
+  ASSERT_EQ(b.aggs[0].base_offset, (int64_t)64);
 }
 
-TEST(stack_evidence_free_merge_is_opt_in)
+TEST(StackAggregates, stack_evidence_free_merge_is_opt_in)
 {
   // Two adjacent regions with one field each and no linking evidence: the merge only happens when
   // the caller explicitly asks for it, and it is counted.
   StackAggregateOptions options;
   options.merge_adjacent_lvars = true;
   const Built b = build({ frame_of({ access(64, 0, 4), access(68, 0, 4) }) }, options);
-  CHECK_EQ(b.aggs.size(), (size_t)1);
-  CHECK_EQ(b.stats.evidence_free_merges, (size_t)1);
+  ASSERT_EQ(b.aggs.size(), (size_t)1);
+  ASSERT_EQ(b.stats.evidence_free_merges, (size_t)1);
 }
 
-TEST(stack_greedy_layout_truncates_the_unobserved_tail)
+TEST(StackAggregates, stack_greedy_layout_truncates_the_unobserved_tail)
 {
   // Upstream's `to_c_like_type` emits padding only for gaps *between* entries, so with the bulk
   // fill suppressed the greedy rule drops the whole unobserved tail: the type it produces is
@@ -474,12 +474,12 @@ TEST(stack_greedy_layout_truncates_the_unobserved_tail)
                                      access(0, 0, 4),
                                      access(0, 4, 4) }) },
                         options);
-  CHECK_EQ(b.aggs.size(), (size_t)1);
-  CHECK_EQ(b.aggs[0].fields.size(), (size_t)2);
-  CHECK_EQ(b.aggs[0].size, (uint32_t)16); // the region is 16 bytes, the members cover 8
+  ASSERT_EQ(b.aggs.size(), (size_t)1);
+  ASSERT_EQ(b.aggs[0].fields.size(), (size_t)2);
+  ASSERT_EQ(b.aggs[0].size, (uint32_t)16); // the region is 16 bytes, the members cover 8
 }
 
-TEST(stack_greedy_layout_turns_a_bulk_tail_into_a_field)
+TEST(StackAggregates, stack_greedy_layout_turns_a_bulk_tail_into_a_field)
 {
   // The defect the suppression rule exists for: without suppression the greedy rule keeps the
   // longer observation and splits the remainder, and every remainder becomes a *value* member.
@@ -490,14 +490,14 @@ TEST(stack_greedy_layout_turns_a_bulk_tail_into_a_field)
                                      access(0, 0, 4),
                                      access(0, 4, 4) }) },
                         options);
-  CHECK_EQ(b.aggs.size(), (size_t)1);
-  CHECK_EQ(b.aggs[0].fields.size(), (size_t)3);
-  CHECK(!b.aggs[0].fields[2].is_padding);
-  CHECK_EQ(b.aggs[0].fields[2].offset, (int64_t)8);
-  CHECK_EQ(b.aggs[0].fields[2].size, (uint32_t)8);
+  ASSERT_EQ(b.aggs.size(), (size_t)1);
+  ASSERT_EQ(b.aggs[0].fields.size(), (size_t)3);
+  ASSERT_TRUE(!b.aggs[0].fields[2].is_padding);
+  ASSERT_EQ(b.aggs[0].fields[2].offset, (int64_t)8);
+  ASSERT_EQ(b.aggs[0].fields[2].size, (uint32_t)8);
 }
 
-TEST(stack_frame_wide_bulk_fill_does_not_merge_objects)
+TEST(StackAggregates, stack_frame_wide_bulk_fill_does_not_merge_objects)
 {
   // MSVC's `0xCC` frame initialisation is one wide store (or one `memset`) over the whole local
   // area. It covers three unrelated lvars here, so it must not become a region or merge them.
@@ -525,12 +525,12 @@ TEST(stack_frame_wide_bulk_fill_does_not_merge_objects)
 
   const Built built = build({ frame_of({ access(64, 0, 4), access(64, 8, 8) }, { a, b, c },
                                         { call }) });
-  CHECK_EQ(built.aggs.size(), (size_t)1);
-  CHECK_EQ(built.aggs[0].base_offset, (int64_t)64);
-  CHECK_EQ(built.aggs[0].size, (uint32_t)16); // not the whole 112-byte fill
+  ASSERT_EQ(built.aggs.size(), (size_t)1);
+  ASSERT_EQ(built.aggs[0].base_offset, (int64_t)64);
+  ASSERT_EQ(built.aggs[0].size, (uint32_t)16); // not the whole 112-byte fill
 }
 
-TEST(stack_reused_slot_is_not_an_aggregate)
+TEST(StackAggregates, stack_reused_slot_is_not_an_aggregate)
 {
   // Two different lvars over the same bytes: the decompiler reused one slot for two objects with
   // disjoint lifetimes. Turning the region into one aggregate would merge two different things.
@@ -546,11 +546,11 @@ TEST(stack_reused_slot_is_not_an_aggregate)
   y.width = 8;
 
   const Built b = build({ frame_of({ access(64, 0, 4), access(64, 8, 8) }, { x, y }) });
-  CHECK_EQ(b.aggs.size(), (size_t)0);
-  CHECK_EQ(b.stats.slot_reuse_regions, (size_t)1);
+  ASSERT_EQ(b.aggs.size(), (size_t)0);
+  ASSERT_EQ(b.stats.slot_reuse_regions, (size_t)1);
 }
 
-TEST(stack_array_with_overlapping_accesses_is_approximate)
+TEST(StackAggregates, stack_array_with_overlapping_accesses_is_approximate)
 {
   // An access longer than the stride means the accesses overlap: the element size has to grow to
   // the access length and the layout is only approximate (WYSINWYX SI2ASI).
@@ -558,12 +558,12 @@ TEST(stack_array_with_overlapping_accesses_is_approximate)
   a.stride = 8;
   a.has_index = true;
   const Built b = build({ frame_of({ a }) });
-  CHECK_EQ(b.aggs.size(), (size_t)1);
-  CHECK_EQ(b.aggs[0].elem_size, (uint32_t)12);
-  CHECK(b.aggs[0].layout_approximate);
+  ASSERT_EQ(b.aggs.size(), (size_t)1);
+  ASSERT_EQ(b.aggs[0].elem_size, (uint32_t)12);
+  ASSERT_TRUE(b.aggs[0].layout_approximate);
 }
 
-TEST(stack_tiling_fill_does_not_become_a_field)
+TEST(StackAggregates, stack_tiling_fill_does_not_become_a_field)
 {
   // `Rec recs[5]{}` is zeroed with 16-byte stores at 0, 16, 32, ...: without the fill rule every
   // store becomes a 16-byte field that forbids any cut inside it, and the real field accesses that
@@ -575,17 +575,17 @@ TEST(stack_tiling_fill_does_not_become_a_field)
   accs.push_back(access(0, 8, 8, FrameAccessKind::DirectRead));
 
   const Built b = build({ frame_of(accs) });
-  CHECK_EQ(b.aggs.size(), (size_t)1);
+  ASSERT_EQ(b.aggs.size(), (size_t)1);
   const StackAggregate &a = b.aggs[0];
   // Only the two real reads survive as fields; the fill is suppressed.
   size_t value_fields = 0;
   for (const StackField &f : a.fields)
     if (!f.is_padding)
       ++value_fields;
-  CHECK_EQ(value_fields, (size_t)2);
+  ASSERT_EQ(value_fields, (size_t)2);
 }
 
-TEST(stack_zero_write_padding_is_opt_in)
+TEST(StackAggregates, stack_zero_write_padding_is_opt_in)
 {
   // `mov #0, a@4` between an int and a pointer: a zero fill of the padding, or a real field. By
   // access pattern alone the two are indistinguishable, so the choice is an option.
@@ -596,14 +596,14 @@ TEST(stack_zero_write_padding_is_opt_in)
   FrameAccess next = access(0, 8, 8, FrameAccessKind::DirectRead);
 
   const Built off = build({ frame_of({ value, pad, next }) });
-  CHECK_EQ(off.aggs.size(), (size_t)1);
-  CHECK_EQ(off.aggs[0].fields.size(), (size_t)3);
-  CHECK(!off.aggs[0].fields[1].is_padding);
+  ASSERT_EQ(off.aggs.size(), (size_t)1);
+  ASSERT_EQ(off.aggs[0].fields.size(), (size_t)3);
+  ASSERT_TRUE(!off.aggs[0].fields[1].is_padding);
 
   StackAggregateOptions options;
   options.zero_write_is_padding = true;
   const Built on = build({ frame_of({ value, pad, next }) }, options);
-  CHECK_EQ(on.aggs.size(), (size_t)1);
-  CHECK_EQ(on.aggs[0].fields.size(), (size_t)3);
-  CHECK(on.aggs[0].fields[1].is_padding);
+  ASSERT_EQ(on.aggs.size(), (size_t)1);
+  ASSERT_EQ(on.aggs[0].fields.size(), (size_t)3);
+  ASSERT_TRUE(on.aggs[0].fields[1].is_padding);
 }

@@ -11,7 +11,7 @@
 // `c_types_for_linked_list_slot_2`) are gated on the Output-agent
 // dependency. Define `TREX_HAVE_OUTPUT_TYPES=1` when the c_types /
 // serialize_structural / c_type_printer modules are in place to enable
-#include "harness.hpp"
+#include <gtest/gtest.h>
 #include <trex/structural.hpp>
 #include <trex/pipeline.hpp>
 
@@ -219,7 +219,7 @@ PCODE_LISTING\n\
 // Test bodies.
 // ---------------------------------------------------------------------------
 
-TEST(tiny_program_inference)
+TEST(Inference, tiny_program_inference)
 {
   auto prog = make_tiny_program();
   auto types = trex::infer_structural_types(prog);
@@ -230,12 +230,12 @@ TEST(tiny_program_inference)
   auto o2 = types.ssa->get_input_variable(2, 0);
   auto o3 = types.ssa->get_output_impacted_variable(2).value();
 
-  CHECK(o0 != o1);
-  CHECK(o0 != o2);
-  CHECK(o0 != o3);
-  CHECK(o1 != o2);
-  CHECK(o1 != o3);
-  CHECK(o2 != o3);
+  ASSERT_TRUE(o0 != o1);
+  ASSERT_TRUE(o0 != o2);
+  ASSERT_TRUE(o0 != o3);
+  ASSERT_TRUE(o1 != o2);
+  ASSERT_TRUE(o1 != o3);
+  ASSERT_TRUE(o2 != o3);
 
   auto i0 = types.get_type_index(o0).value();
   auto i1 = types.get_type_index(o1).value();
@@ -247,24 +247,24 @@ TEST(tiny_program_inference)
   const auto *t2 = types.get_type_from_index(i2);
   const auto *t3 = types.get_type_from_index(i3);
 
-  CHECK_EQ(t0->observed_size(), std::optional<std::size_t>(1));
-  CHECK_EQ(t1->observed_size(), std::optional<std::size_t>(1));
-  CHECK_EQ(t2->observed_size(), std::optional<std::size_t>(1));
-  CHECK_EQ(t3->observed_size(), std::optional<std::size_t>(1));
+  ASSERT_EQ(t0->observed_size(), std::optional<std::size_t>(1));
+  ASSERT_EQ(t1->observed_size(), std::optional<std::size_t>(1));
+  ASSERT_EQ(t2->observed_size(), std::optional<std::size_t>(1));
+  ASSERT_EQ(t3->observed_size(), std::optional<std::size_t>(1));
 
-  CHECK(types.are_equal_at_indexes(i0, i1));
+  ASSERT_TRUE(types.are_equal_at_indexes(i0, i1));
 
-  CHECK(t2->integer_ops.count({ trex::IntegerOp::Sub, 1 }) != 0);
-  CHECK(t3->integer_ops.count({ trex::IntegerOp::Sub, 1 }) != 0);
+  ASSERT_TRUE(t2->integer_ops.count({ trex::IntegerOp::Sub, 1 }) != 0);
+  ASSERT_TRUE(t3->integer_ops.count({ trex::IntegerOp::Sub, 1 }) != 0);
 }
 
-TEST(basic_type_inference)
+TEST(Inference, basic_type_inference)
 {
   auto prog = make_basic_program();
   auto types = trex::infer_structural_types(prog);
 
   auto v_at_456 = types.ssa->get_input_variable(1, 0);
-  CHECK(v_at_456 == types.ssa->get_input_variable(2, 0));
+  ASSERT_TRUE(v_at_456 == types.ssa->get_input_variable(2, 0));
 
   auto v_at_0   = types.ssa->get_output_impacted_variable(1).value();
   auto v_at_123 = types.ssa->get_output_impacted_variable(2).value();
@@ -273,21 +273,21 @@ TEST(basic_type_inference)
   auto idx456 = types.get_type_index(v_at_456).value();
   auto idx123 = types.get_type_index(v_at_123).value();
 
-  CHECK(types.are_equal_at_indexes(idx0, idx456));
-  CHECK(types.are_equal_at_indexes(idx0, idx123));
+  ASSERT_TRUE(types.are_equal_at_indexes(idx0, idx456));
+  ASSERT_TRUE(types.are_equal_at_indexes(idx0, idx123));
 
   auto loc0 = types.get_type_index(v_at_0).value();
-  CHECK_EQ(types.get_type_from_index(loc0)->observed_size(),
+  ASSERT_EQ(types.get_type_from_index(loc0)->observed_size(),
            std::optional<std::size_t>(22));
 }
 
-TEST(basic_pointer_type_inference)
+TEST(Inference, basic_pointer_type_inference)
 {
   auto prog = make_basic_pointer_program();
   auto types = trex::infer_structural_types(prog);
 
   auto v_at_456 = types.ssa->get_input_variable(1, 0);
-  CHECK(v_at_456 == types.ssa->get_input_variable(2, 0));
+  ASSERT_TRUE(v_at_456 == types.ssa->get_input_variable(2, 0));
 
   auto v_at_0   = types.ssa->get_output_impacted_variable(1).value();
   auto v_at_123 = types.ssa->get_output_impacted_variable(2).value();
@@ -295,30 +295,30 @@ TEST(basic_pointer_type_inference)
   auto idx0   = types.get_type_index(v_at_0).value();
   auto idx123 = types.get_type_index(v_at_123).value();
 
-  CHECK(types.are_equal_at_indexes(idx0, idx123));
+  ASSERT_TRUE(types.are_equal_at_indexes(idx0, idx123));
 
   auto loc0 = types.get_type_index(v_at_0).value();
-  CHECK_EQ(types.get_type_from_index(loc0)->observed_size(),
+  ASSERT_EQ(types.get_type_from_index(loc0)->observed_size(),
            std::optional<std::size_t>(22));
 
   auto loc456 = types.get_type_index(v_at_456).value();
-  CHECK(types.get_type_from_index(loc456)->pointer_to.has_value());
-  CHECK(types.are_equal_at_indexes(
+  ASSERT_TRUE(types.get_type_from_index(loc456)->pointer_to.has_value());
+  ASSERT_TRUE(types.are_equal_at_indexes(
       loc0, types.get_type_from_index(loc456)->pointer_to.value()));
 }
 
-TEST(linked_list_inference)
+TEST(Inference, linked_list_inference)
 {
   auto prog = make_linked_list_slot1_program();
   auto types = trex::infer_structural_types(prog);
 
   auto var_p      = types.ssa->get_input_variable(1, 0);
   auto var_temp1  = types.ssa->get_input_variable(2, 1);
-  CHECK(types.ssa->get_input_variable(4, 0) == var_temp1);
-  CHECK(types.ssa->get_input_variable(6, 0) == var_p);
+  ASSERT_TRUE(types.ssa->get_input_variable(4, 0) == var_temp1);
+  ASSERT_TRUE(types.ssa->get_input_variable(6, 0) == var_p);
   auto var_temp2  = types.ssa->get_input_variable(7, 0);
-  CHECK(var_temp1 != var_temp2);
-  CHECK(types.ssa->get_output_impacted_variable(6) == var_temp2);
+  ASSERT_TRUE(var_temp1 != var_temp2);
+  ASSERT_TRUE(types.ssa->get_output_impacted_variable(6) == var_temp2);
   auto var_x      = types.ssa->get_output_impacted_variable(7).value();
 
   auto i_p     = types.get_type_index(var_p).value();
@@ -332,21 +332,21 @@ TEST(linked_list_inference)
 
   auto i_p_deref = t_p->pointer_to.value();
 
-  CHECK(types.are_equal_at_indexes(i_p_deref, i_temp1));
-  CHECK(types.are_equal_at_indexes(i_p_deref, i_p));
-  CHECK(types.are_equal_at_indexes(i_p, i_temp1));
+  ASSERT_TRUE(types.are_equal_at_indexes(i_p_deref, i_temp1));
+  ASSERT_TRUE(types.are_equal_at_indexes(i_p_deref, i_p));
+  ASSERT_TRUE(types.are_equal_at_indexes(i_p, i_temp1));
 
-  CHECK_EQ(t_p->observed_size(),     std::optional<std::size_t>(8));
-  CHECK_EQ(t_temp2->observed_size(), std::optional<std::size_t>(8));
-  CHECK_EQ(t_x->observed_size(),     std::optional<std::size_t>(4));
+  ASSERT_EQ(t_p->observed_size(),     std::optional<std::size_t>(8));
+  ASSERT_EQ(t_temp2->observed_size(), std::optional<std::size_t>(8));
+  ASSERT_EQ(t_x->observed_size(),     std::optional<std::size_t>(4));
 
-  CHECK(t_p->integer_ops.count({ trex::IntegerOp::Add, 8 }) != 0);
-  CHECK(t_p->zero_comparable);
-  CHECK(t_p->integer_ops.count({ trex::IntegerOp::Eq, 8 }) != 0);
-  CHECK(t_temp2->integer_ops.count({ trex::IntegerOp::Add, 8 }) != 0);
+  ASSERT_TRUE(t_p->integer_ops.count({ trex::IntegerOp::Add, 8 }) != 0);
+  ASSERT_TRUE(t_p->zero_comparable);
+  ASSERT_TRUE(t_p->integer_ops.count({ trex::IntegerOp::Eq, 8 }) != 0);
+  ASSERT_TRUE(t_temp2->integer_ops.count({ trex::IntegerOp::Add, 8 }) != 0);
 }
 
-TEST(across_two_loads_inference)
+TEST(Inference, across_two_loads_inference)
 {
   auto prog = make_across_two_loads_program();
   auto types = trex::infer_structural_types(prog);
@@ -362,9 +362,9 @@ TEST(across_two_loads_inference)
         types.get_type_index(output_at(b)).value());
   };
 
-  CHECK(same_at(1, 2));
-  CHECK(same_at(6, 7));
-  CHECK(same_at(12, 13));
+  ASSERT_TRUE(same_at(1, 2));
+  ASSERT_TRUE(same_at(6, 7));
+  ASSERT_TRUE(same_at(12, 13));
 }
 
 // ---------------------------------------------------------------------------
@@ -445,7 +445,7 @@ void check_c_types_for_fixture(const char *stem, const char *expected)
 
 } // namespace
 
-TEST(c_types_for_linked_list_slot_1)
+TEST(Inference, c_types_for_linked_list_slot_1)
 {
   check_c_types_for_fixture("test-linked-list-slot1",
                             "// n@getlast@00100000 : t1*\n"
@@ -457,7 +457,7 @@ TEST(c_types_for_linked_list_slot_1)
                             "};\n");
 }
 
-TEST(c_types_for_linked_list_slot_2)
+TEST(Inference, c_types_for_linked_list_slot_2)
 {
   check_c_types_for_fixture("test-linked-list-slot2",
                             "// n@getlast@00100000 : t1*\n"
@@ -467,13 +467,4 @@ TEST(c_types_for_linked_list_slot_2)
                             "  int32_t field_0;\n"
                             "  t1* field_8;\n"
                             "};\n");
-}
-
-// ---------------------------------------------------------------------------
-// Single-TU test runner.
-// ---------------------------------------------------------------------------
-
-int main()
-{
-  return trex_test::run_all();
 }

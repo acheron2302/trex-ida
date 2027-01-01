@@ -78,6 +78,24 @@ if(DEFINED ENV{IDASDK} AND NOT "$ENV{IDASDK}" STREQUAL "")
 endif()
 set(IDA_INSTALL_DIR "$ENV{IDADIR}" CACHE PATH "IDA installation directory (plugin DLL is deployed here)")
 option(TREX_BUILD_TESTS "Build the test executables" ON)
+option(TREX_COVERAGE "Instrument project targets for llvm-cov source-based coverage (icx-cl only)" OFF)
+if(TREX_COVERAGE AND WIN32)
+  # The profile runtime in icx-cl 2026.1 crashes while writing the profile of an
+  # incrementally linked image, so disable incremental linking for coverage builds.
+  foreach(_kind EXE SHARED MODULE)
+    foreach(_cfg DEBUG RELWITHDEBINFO)
+      string(REPLACE "/Qoption,link,/INCREMENTAL" "/Qoption,link,/INCREMENTAL:NO"
+        CMAKE_${_kind}_LINKER_FLAGS_${_cfg}
+        "${CMAKE_${_kind}_LINKER_FLAGS_${_cfg}}")
+    endforeach()
+  endforeach()
+endif()
+function(trex_enable_coverage target)
+  if(TREX_COVERAGE)
+    target_compile_options(${target} PRIVATE -fprofile-instr-generate -fcoverage-mapping)
+    target_link_options(${target} PRIVATE -fprofile-instr-generate)
+  endif()
+endfunction()
 if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
   set(TREX_COMPILER_NAME "MSVC")
 elseif(CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")
@@ -329,6 +347,7 @@ target_include_directories(trex_core PUBLIC "${CMAKE_SOURCE_DIR}/include")
 # The core's log sink takes a std::mutex, which on Linux needs the pthread runtime.
 find_package(Threads REQUIRED)
 target_link_libraries(trex_core PUBLIC Threads::Threads)
+trex_enable_coverage(trex_core)
 
 # Inter-procedural type propagation: IDA-free, uses only the core's public headers. Deliberately not
 # linked into trex_port_cli, so the differential gate keeps exercising the untouched upstream path.
@@ -337,6 +356,7 @@ if(TREX_INTERPROC_SOURCES)
   add_library(trex_interproc STATIC ${TREX_INTERPROC_SOURCES})
   target_include_directories(trex_interproc PUBLIC "${CMAKE_SOURCE_DIR}/src")
   target_link_libraries(trex_interproc PUBLIC trex_core)
+  trex_enable_coverage(trex_interproc)
 endif()
 
 # Reference Ghidra-text frontend: IDA-free, used by the differential tests.
@@ -344,14 +364,27 @@ file(GLOB TREX_REF_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/frontends/
 if(TREX_REF_SOURCES)
   add_library(trex_ref_frontend STATIC ${TREX_REF_SOURCES})
   target_link_libraries(trex_ref_frontend PUBLIC trex_core)
+  trex_enable_coverage(trex_ref_frontend)
 endif()
 
 if(TREX_BUILD_TESTS AND TREX_REF_SOURCES)
   add_executable(trex_port_cli "${CMAKE_SOURCE_DIR}/tools/port_cli.cpp")
   target_link_libraries(trex_port_cli PRIVATE trex_ref_frontend)
+  trex_enable_coverage(trex_port_cli)
 
   file(GLOB TREX_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/tests/*.cpp")
   if(TREX_TEST_SOURCES)
+    include(FetchContent)
+    set(BUILD_GMOCK ON CACHE BOOL "Build googlemock together with googletest" FORCE)
+    set(INSTALL_GTEST OFF CACHE BOOL "Do not install googletest" FORCE)
+    FetchContent_Declare(googletest
+      GIT_REPOSITORY https://github.com/google/googletest.git
+      GIT_TAG v1.18.0
+      GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(googletest)
+
+    enable_testing()
+
     add_executable(trex_unit_tests ${TREX_TEST_SOURCES})
     target_include_directories(trex_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}/tests")
     # The type planner is IDA-free, so its decisions (offsets, extents, gaps) are unit-testable
@@ -365,6 +398,9 @@ if(TREX_BUILD_TESTS AND TREX_REF_SOURCES)
     if(TARGET trex_interproc)
       target_link_libraries(trex_unit_tests PRIVATE trex_interproc)
     endif()
+    target_link_libraries(trex_unit_tests PRIVATE GTest::gmock_main)
+    trex_enable_coverage(trex_unit_tests)
+    add_test(NAME trex_unit_tests COMMAND trex_unit_tests)
   endif()
 endif()
 
@@ -385,6 +421,7 @@ if(TREX_REF_SOURCES)
   target_link_libraries(trexida PRIVATE trex_ref_frontend)
 endif()
 target_link_libraries(trexida PRIVATE trex_ida_settings)
+trex_enable_coverage(trexida)
 
 if(IDA_INSTALL_DIR)
   add_custom_command(TARGET trexida POST_BUILD
